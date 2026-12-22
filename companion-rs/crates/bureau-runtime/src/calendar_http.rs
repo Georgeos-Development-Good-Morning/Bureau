@@ -28,7 +28,7 @@ use crate::redirects::{MAX_REDIRECTS, Refused, Trail, moved};
 use crate::uptime_http::{Door, SystemResolver, addresses, internal_ip};
 
 pub struct HttpCalendar {
-    /// For an address with no name to pin (an IP literal, or a name only the proxy knows).
+    /// For an address with no name to pin (an IP literal).
     exchange: HttpExchange,
     door: Door,
 }
@@ -81,7 +81,10 @@ impl HttpCalendar {
             })?,
         };
         match url.host() {
-            Some(Host::Domain(name)) if !addrs.is_empty() => {
+            // A name nothing here resolves is pinned to no address at all: only a system proxy, which
+            // looks it up itself, can still reach it. Left to a second lookup of the client's own, a
+            // name that failed once could then answer with an address nobody judged.
+            Some(Host::Domain(name)) => {
                 let port = url.port_or_known_default().unwrap_or(443);
                 let addrs: Vec<SocketAddr> =
                     addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
@@ -404,6 +407,18 @@ mod tests {
             let url = url.replacen('/', &format!(":{port}/"), 1);
             assert_eq!(read(names, format!("http://{url}")).await, Ok(()), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_whose_lookup_failed_is_not_looked_up_again_behind_the_doors_back() {
+        // The system does know "localhost": the client asking it by itself would get there.
+        let names: &[(&str, &[&str])] = &[("localhost", &["", "127.0.0.1"])];
+        let (port, count) = anywhere().await;
+        for path in ["ok", "to/localhost"] {
+            let url = format!("http://localhost:{port}/{path}");
+            assert!(read(names, url).await.is_err());
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

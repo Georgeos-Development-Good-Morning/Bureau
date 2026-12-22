@@ -55,6 +55,9 @@ pub struct SessionResult {
 
 use crate::link::{LinkError, answer_to_hello, describe_busy};
 
+/// How long `why_lost` reads on: what it looks for has already come.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
 async fn send<S>(ws: &mut S, frame: Ws) -> Result<(), String>
 where
     S: Sink<Ws, Error = WsError> + Unpin,
@@ -83,6 +86,28 @@ where
     send(ws, frame).await?;
     *last_heard += began.elapsed();
     Ok(())
+}
+
+/// How a session ended whose sending failed with `why`. The board may have said it first: a
+/// `replaced` that came while a big frame went out is still unread, and taking that for a lost
+/// connection would have this companion take the board straight back from the new one.
+async fn why_lost<S>(ws: &mut S, token: &str, why: String) -> End
+where
+    S: Stream<Item = Result<Ws, WsError>> + Unpin,
+{
+    let said = async {
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Ws::Text(text) = frame
+                && let Ok(m) = Message::decode(&text)
+                && let Reply::Busy { code, by, .. } = classify_reply(&m, &[token])
+            {
+                return Some(End::Busy(describe_busy(&code, &by)));
+            }
+        }
+        None
+    };
+    let said = tokio::time::timeout(LAST_WORDS, said).await;
+    said.ok().flatten().unwrap_or(End::Lost(why))
 }
 
 /// What the companion does with the messages the board sends after `welcome` (everything
@@ -312,12 +337,12 @@ where
                     Outgoing::Binary(b) => Ws::binary(b),
                 };
                 if let Err(e) = send_unheard(&mut ws, frame, &mut last_heard).await {
-                    break End::Lost(e);
+                    break why_lost(&mut ws, token, e).await;
                 }
             }
             _ = ping.tick() => {
                 if let Err(e) = send_unheard(&mut ws, Ws::Ping(Default::default()), &mut last_heard).await {
-                    break End::Lost(e);
+                    break why_lost(&mut ws, token, e).await;
                 }
             }
             () = tokio::time::sleep_until(last_heard + SILENCE_LIMIT) => {
@@ -446,6 +471,8 @@ mod tests {
         big: usize,
         delay: Duration,
         waiting: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+        /// The connection is gone by the time the frame is out.
+        breaks: bool,
     }
 
     impl Stream for SlowSend {
@@ -481,6 +508,9 @@ mod tests {
             if let Some(wait) = me.waiting.as_mut() {
                 std::task::ready!(std::future::Future::poll(wait.as_mut(), cx));
                 me.waiting = None;
+                if me.breaks {
+                    return std::task::Poll::Ready(Err(WsError::ConnectionClosed));
+                }
             }
             std::pin::Pin::new(&mut me.inner).poll_flush(cx)
         }
@@ -512,6 +542,7 @@ mod tests {
             big: 64 * 1024,
             delay: Duration::from_secs(45),
             waiting: None,
+            breaks: false,
         };
         let cover = 248 * 1024;
         assert!(send_timeout(cover) > Duration::from_secs(45));
@@ -534,6 +565,49 @@ mod tests {
         board.abort();
         assert_eq!(result.end, End::Closed);
         assert!(Instant::now() - t0 >= Duration::from_secs(150));
+    }
+
+    /// Another companion takes the board while a cover goes out: the send fails, but what the
+    /// board said before it hung up is why the session ended, so this one waits its turn.
+    #[tokio::test(start_paused = true)]
+    async fn replaced_in_the_middle_of_a_send_is_busy_not_lost() {
+        for said in [true, false] {
+            let (client, mut server) = pair(64 * 1024).await;
+            let board = tokio::spawn(async move {
+                let _hello = server.next().await;
+                server.send(welcome_frame()).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                if said {
+                    let data = json!({"code": "replaced", "by": "laptop"});
+                    let why = Message::new("error", data.as_object().unwrap().clone());
+                    server.send(Ws::text(why.encode())).await.unwrap();
+                }
+                while server.next().await.is_some() {}
+            });
+            let breaking = SlowSend {
+                inner: client,
+                big: 64 * 1024,
+                delay: Duration::from_secs(20),
+                waiting: None,
+                breaks: true,
+            };
+            let feeds = move |_w: Welcome, tx: mpsc::Sender<Outgoing>| {
+                tokio::spawn(async move {
+                    let cover = vec![7u8; 100 * 1024];
+                    tx.send(Outgoing::Binary(cover)).await.unwrap();
+                    tx.closed().await;
+                })
+            };
+            let end = run_with(breaking, hello_msg(), "tok-en-value", extras(), feeds)
+                .await
+                .end;
+            board.abort();
+            match end {
+                End::Busy(who) => assert!(said && who.contains("laptop"), "{who}"),
+                End::Lost(_) => assert!(!said),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// When the session ends its feeds are told (each feed's `end()`), not just aborted.
@@ -746,12 +820,13 @@ mod tests {
         let End::Lost(why) = result.end else {
             panic!("expected Lost, got {:?}", result.end)
         };
-        // 64 KB: 20 s + 8 s, then at most the 2 s the polite close may take on a stuck pipe
+        // 64 KB: 20 s + 8 s, then at most a last look for why, and the 2 s the polite close may
+        // take on a stuck pipe
         let deadline = send_timeout(64 * 1024);
         assert!(why.contains("stopped accepting data for 28 s"), "{why}");
         let took = Instant::now() - t0;
         assert!(
-            took >= deadline && took <= deadline + Duration::from_secs(2),
+            took >= deadline && took <= deadline + LAST_WORDS + Duration::from_secs(2),
             "{took:?}"
         );
     }

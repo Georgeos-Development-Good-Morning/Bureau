@@ -160,8 +160,22 @@ impl MediaProvider for WindowsMedia {
                     .filter(|t| !t.is_empty())
             };
             let duration = seconds(timeline.EndTime()?.duration);
+            let playing = info.PlaybackStatus()? == Status::Playing;
+            let position = timeline.Position()?.duration;
+            // None (most players): normal speed.
+            let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.0);
+            let position = match timeline.LastUpdatedTime() {
+                Ok(at) if playing => position_now(
+                    position,
+                    at.universal_time,
+                    ticks_now(),
+                    rate,
+                    timeline.EndTime()?.duration,
+                ),
+                _ => position,
+            };
             Ok(NowPlaying {
-                playing: info.PlaybackStatus()? == Status::Playing,
+                playing,
                 title: text(props.Title()),
                 artist: text(props.Artist()),
                 app: s
@@ -169,7 +183,7 @@ impl MediaProvider for WindowsMedia {
                     .ok()
                     .and_then(|h| app_name(&h.to_string_lossy())),
                 album: text(props.AlbumTitle()),
-                position_s: Some(seconds(timeline.Position()?.duration)),
+                position_s: Some(seconds(position)),
                 duration_s: (duration > 0).then_some(duration),
                 can_seek: Some(
                     info.Controls()
@@ -280,6 +294,26 @@ impl MediaProvider for WindowsMedia {
     }
 }
 
+/// The time as WinRT counts it: 100 ns ticks since 1601.
+fn ticks_now() -> i64 {
+    const UNIX_EPOCH_S: u64 = 11_644_473_600;
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from((since + Duration::from_secs(UNIX_EPOCH_S)).as_nanos() / 100).unwrap_or(0)
+}
+
+/// Where a playing track is now. A player says its position once in a while (a browser only when
+/// it starts, stops or is moved) and Windows hands on that old one, with when it was said. `end` is
+/// the track's; without one (a live stream) or without a time, the position is left as it is.
+fn position_now(position: i64, said_at: i64, now: i64, rate: f64, end: i64) -> i64 {
+    if said_at <= 0 || now <= said_at || end <= position || !(rate > 0.0 && rate <= 16.0) {
+        return position;
+    }
+    let gone = (now.saturating_sub(said_at)) as f64 * rate;
+    position.saturating_add(gone as i64).min(end)
+}
+
 /// The timeline position in 100 ns ticks, or None when it does not fit (a timeline start
 /// the app reports near `i64::MAX` must not wrap into a negative position).
 fn seek_ticks(start: i64, seconds: u32) -> Option<i64> {
@@ -291,6 +325,24 @@ fn seek_ticks(start: i64, seconds: u32) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playing_position_moves_on_from_when_it_was_said() {
+        const S: i64 = TICKS_PER_S;
+        let said = 1_000_000 * S;
+        let at = |gone: i64, rate: f64| position_now(30 * S, said, said + gone * S, rate, 200 * S);
+        assert_eq!(at(0, 1.0), 30 * S);
+        assert_eq!(at(45, 1.0), 75 * S);
+        assert_eq!(at(10, 2.0), 50 * S);
+        assert_eq!(at(3600, 1.0), 200 * S, "never past the end");
+        assert_eq!(at(-5, 1.0), 30 * S, "the clock was set back");
+        for odd in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(at(45, odd), 30 * S);
+        }
+        assert_eq!(position_now(30, 0, said, 1.0, 200), 30, "no time given");
+        assert_eq!(position_now(30, said, i64::MAX, 1.0, 0), 30, "no end known");
+        assert!(ticks_now() > 134_000_000_000_000_000, "after 2025");
+    }
 
     #[test]
     fn seek_ticks_refuse_overflow() {

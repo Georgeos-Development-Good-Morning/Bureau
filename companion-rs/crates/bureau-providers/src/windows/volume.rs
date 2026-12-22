@@ -2,6 +2,7 @@
 //! master volume and mute (`IAudioEndpointVolume`). No device, or any failure: nothing is
 //! reported, so the board hides the slider rather than showing 0.
 
+use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications, eConsole,
@@ -100,27 +101,39 @@ pub(super) fn set(percent: u32) -> windows::core::Result<()> {
 }
 
 /// The default microphones: the one programs record from and the one calls use (often the same).
-fn microphones() -> Vec<IAudioEndpointVolume> {
+/// None for one that is there but would not open; one there isn't (ERROR_NOT_FOUND) is left out.
+fn microphones() -> Vec<Option<IAudioEndpointVolume>> {
     [eConsole, eCommunications]
         .into_iter()
-        .filter_map(|role| default_endpoint(eCapture, role).ok())
+        .filter_map(|role| match default_endpoint(eCapture, role) {
+            Ok(mic) => Some(Some(mic)),
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => None,
+            Err(e) => {
+                tracing::debug!("a default microphone would not open: {e}");
+                Some(None)
+            }
+        })
         .collect()
 }
 
 /// Windows' default microphones for the rules of `mic.rs`: it only reads and sets each.
 pub struct WindowsMics;
 
-struct Endpoint(IAudioEndpointVolume);
+/// None: it would not open, so it can't say and can't be set.
+struct Endpoint(Option<IAudioEndpointVolume>);
 
 impl Mic for Endpoint {
     fn muted(&self) -> Option<bool> {
         // SAFETY: the call only returns a value.
-        unsafe { self.0.GetMute() }.ok().map(|m| m.as_bool())
+        unsafe { self.0.as_ref()?.GetMute() }
+            .ok()
+            .map(|m| m.as_bool())
     }
 
     fn set_muted(&self, muted: bool) -> bool {
+        let Some(mic) = &self.0 else { return false };
         // SAFETY: the event context is a zero GUID (none).
-        unsafe { self.0.SetMute(muted, &GUID::zeroed()) }.is_ok()
+        unsafe { mic.SetMute(muted, &GUID::zeroed()) }.is_ok()
     }
 }
 

@@ -54,6 +54,8 @@ pub use bureau_core::config::github::MAX_REPOS;
 pub const CI_ROWS: usize = 4;
 /// Actions minutes are asked this often (they change slowly and the endpoint is a billing one).
 const MINUTES_PERIOD_S: f64 = 60.0 * 60.0;
+/// ...and the last number is shown this long while they can't be read, within its month.
+const MINUTES_KEPT_S: f64 = 6.0 * 60.0 * 60.0;
 /// A part that fails keeps its last good value this long.
 pub const STALE_S: f64 = 60.0 * 60.0;
 const MAX_BYTES: usize = 4 << 20;
@@ -376,6 +378,14 @@ struct Cached {
     etag: Option<String>,
 }
 
+/// One answer about the month's Actions minutes.
+#[derive(Clone, Copy)]
+struct Minutes {
+    at: f64,
+    month: (i16, i8),
+    used: u64,
+}
+
 struct Inner {
     trouble: Trouble,
     cache: HashMap<String, Cached>,
@@ -386,8 +396,9 @@ struct Inner {
     /// The last message's pull requests: board id -> (configured repository, number). The URL is
     /// built from these when asked, never taken from GitHub.
     pr_urls: HashMap<String, (String, u64)>,
-    /// The month's Actions minutes: when last asked (`Clock::mono`) and what it said.
-    minutes: Option<(f64, Option<u64>)>,
+    /// The month's Actions minutes: when last asked (`Clock::mono`), and the last answer.
+    minutes_asked: Option<f64>,
+    minutes: Option<Minutes>,
 }
 
 /// Why a part gave nothing new.
@@ -465,6 +476,7 @@ impl Github {
                 disabled: false,
                 held_until: 0.0,
                 pr_urls: HashMap::new(),
+                minutes_asked: None,
                 minutes: None,
             }),
             warn: WarnBudget::default(),
@@ -768,20 +780,28 @@ impl Github {
     }
 
     /// The `minutes.github` object: the month's Actions minutes used (and the allowance when the
-    /// person set it). Asked about once an hour, whatever the answer; None when never read.
+    /// person set it). Asked about once an hour, whatever the answer; None when never read, or not
+    /// for hours. A number of last month's is never this month's.
     fn minutes(&self) -> Option<Value> {
         let now = self.clock.mono();
-        let held = self.inner().minutes;
-        let used = match held {
-            Some((at, used)) if now - at < MINUTES_PERIOD_S => used,
-            _ => {
-                let fresh = self.read_minutes();
-                // A failed read keeps the last good number for an hour.
-                let used = fresh.or(held.and_then(|(at, u)| (now - at <= STALE_S).then_some(u)?));
-                self.inner().minutes = Some((now, used));
-                used
+        let month = repos::year_month(self.clock.now());
+        let asked = self.inner().minutes_asked;
+        if asked.is_none_or(|at| now - at >= MINUTES_PERIOD_S) {
+            let fresh = self.read_minutes();
+            let mut inner = self.inner();
+            inner.minutes_asked = Some(now);
+            if let Some(used) = fresh {
+                inner.minutes = Some(Minutes {
+                    at: now,
+                    month,
+                    used,
+                });
             }
-        }?;
+        }
+        let held = self.inner().minutes;
+        let used = held
+            .filter(|m| m.month == month && now - m.at <= MINUTES_KEPT_S)?
+            .used;
         Some(match self.included {
             Some(included) => json!({"used": used, "included": included}),
             None => json!({"used": used}),

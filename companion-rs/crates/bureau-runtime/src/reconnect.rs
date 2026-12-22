@@ -26,8 +26,8 @@ pub(crate) enum Ended {
         /// None: the board never said `welcome`.
         signed_in_for: Option<Duration>,
     },
-    /// The session's task panicked (why).
-    Crashed(String),
+    /// The session's task panicked (its text is in the log only).
+    Crashed,
 }
 
 /// What the loop does next.
@@ -116,8 +116,8 @@ impl Reconnect {
                     End::Lost(why) => (Outcome::Lost, why.clone(), Status::Retrying(why)),
                 }
             }
-            Ended::Crashed(why) => {
-                let text = format!("the session crashed: {why}");
+            Ended::Crashed => {
+                let text = "the session crashed; see the log".to_string();
                 (Outcome::Crashed, text.clone(), Status::Retrying(text))
             }
             Ended::NoSession(e @ LinkError::Certificate) => {
@@ -249,8 +249,8 @@ mod tests {
             next.status,
             Status::Retrying("the board closed the connection".into())
         );
-        let next = r.ended(Ended::Crashed("boom".into()));
-        assert_eq!(said(&next), ["Error the session crashed: boom"]);
+        let next = r.ended(Ended::Crashed);
+        assert_eq!(said(&next), ["Error the session crashed; see the log"]);
     }
 
     #[test]

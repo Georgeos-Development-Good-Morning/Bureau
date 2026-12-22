@@ -242,6 +242,11 @@ pub fn check_media(data: &Data) -> Problems {
     {
         p.push("'can_seek' needs a track with a known 'duration_s'".into());
     }
+    for key in ["title", "artist"] {
+        if data.contains_key(key) && !text(data.get(key), 95) {
+            p.push(format!("'{key}' must be a string of at most 95 bytes"));
+        }
+    }
     if data.contains_key("shuffle") && !is_bool(data.get("shuffle")) {
         p.push("'shuffle' must be true or false".into());
     }
@@ -310,6 +315,9 @@ pub fn check_uptime(data: &Data) -> Problems {
             p.push(format!("{at} needs a 'name'"));
             continue;
         };
+        if !text(site.get("name"), 31) {
+            p.push(format!("{at}.name is over 31 bytes"));
+        }
         if !is_bool(site.get("up")) {
             p.push(format!(
                 "{at}.up must be true or false (older boards read only that)"
@@ -359,6 +367,9 @@ pub fn check_lights(data: &Data) -> Problems {
             p.push(format!(
                 "{at}.id is one the board drops (over {ID_MAX_BYTES} bytes, or control characters)"
             ));
+        }
+        if light.contains_key("name") && !text(light.get("name"), 31) {
+            p.push(format!("{at}.name must be a string of at most 31 bytes"));
         }
         if string(light.get("kind")) == Some("scene") {
             const NOT_FOR_SCENES: [&str; 9] = [
@@ -411,11 +422,12 @@ pub fn check_lights(data: &Data) -> Problems {
                     for (k, s) in list.iter().enumerate() {
                         let ok = s.as_object().is_some_and(|s| {
                             string(s.get("id")).is_some_and(|i| has_all(i, id_chars, 1, 7))
-                                && string(s.get("name")).is_some_and(|n| !n.is_empty())
+                                && string(s.get("name"))
+                                    .is_some_and(|n| !n.is_empty() && n.len() <= 23)
                         });
                         if !ok {
                             p.push(format!(
-                                "{at}.scenes[{k}] needs an 'id' (1-7 of A-Z a-z 0-9 - _) and a 'name'"
+                                "{at}.scenes[{k}] needs an 'id' (1-7 of A-Z a-z 0-9 - _) and a 'name' of 1-23 bytes"
                             ));
                         }
                     }
@@ -569,8 +581,8 @@ fn check_all(data: &Data) -> Problems {
                 "{at}.id is one the board drops (over {ID_MAX_BYTES} bytes, or control characters)"
             ));
         }
-        if string(e.get("name")).is_none() {
-            p.push(format!("{at}.name must be a string"));
+        if !text(e.get("name"), 31) {
+            p.push(format!("{at}.name must be a string of at most 31 bytes"));
         }
         for key in ["hidden", "group"] {
             if !is_bool(e.get(key)) {
@@ -757,6 +769,8 @@ pub fn check_claude(data: &Data) -> Problems {
             && (string(s.get("detail")).is_none() || state != Some("permission"))
         {
             p.push(format!("{at}.detail is only a tool name, for 'permission'"));
+        } else if string(s.get("detail")).is_some_and(|d| d.len() > 23) {
+            p.push(format!("{at}.detail is over 23 bytes"));
         }
         if s.contains_key("age_s") && !count(s.get("age_s"), 0.0, None) {
             p.push(format!(
@@ -850,11 +864,14 @@ pub fn check_transit(data: &Data) -> Problems {
                     p.push(format!("{at} needs an 'id'"));
                     continue;
                 };
+                if !text(line.get("id"), 3) {
+                    p.push(format!("{at}.id is over 3 bytes"));
+                }
                 if !string(line.get("status")).is_some_and(|s| LINE_STATES.contains(&s)) {
                     p.push(format!("{at}.status unknown: {}", repr(line.get("status"))));
                 }
-                if line.contains_key("text") && string(line.get("text")).is_none() {
-                    p.push(format!("{at}.text must be a string"));
+                if line.contains_key("text") && !text(line.get("text"), 255) {
+                    p.push(format!("{at}.text must be a string of at most 255 bytes"));
                 }
             }
         }
@@ -875,8 +892,11 @@ pub fn check_transit(data: &Data) -> Problems {
             p.push(format!("{at} needs a 'route'"));
             continue;
         };
-        if dep.contains_key("label") && string(dep.get("label")).is_none() {
-            p.push(format!("{at}.label must be a string"));
+        if !text(dep.get("route"), 7) {
+            p.push(format!("{at}.route is over 7 bytes"));
+        }
+        if dep.contains_key("label") && !text(dep.get("label"), 39) {
+            p.push(format!("{at}.label must be a string of at most 39 bytes"));
         }
         let minutes = match dep.get("minutes") {
             None => Some(&[][..]),
@@ -1052,8 +1072,8 @@ fn is_week(s: &str) -> bool {
 
 pub fn check_github(data: &Data) -> Problems {
     let mut p = check_github_repos(data);
-    if data.contains_key("user") && string(data.get("user")).is_none() {
-        p.push("'user' must be a string".into());
+    if data.contains_key("user") && !text(data.get("user"), 39) {
+        p.push("'user' must be a string of at most 39 bytes".into());
     }
     for key in ["total", "streak"] {
         if data.contains_key(key) && !whole(data.get(key), Some(0), None) {
@@ -1107,6 +1127,9 @@ pub fn check_github(data: &Data) -> Problems {
             .filter(|r| string(r.get("repo")).is_some_and(|s| !s.is_empty()))
         {
             None => p.push(format!("ci[{n}] needs a 'repo'")),
+            Some(run) if !text(run.get("repo"), 31) => {
+                p.push(format!("ci[{n}].repo is over 31 bytes"));
+            }
             Some(run) if !in_set(run.get("status"), &CI_STATES) => {
                 p.push(format!(
                     "ci[{n}].status unknown: {}",
@@ -1151,6 +1174,9 @@ pub fn check_countdowns(data: &Data) -> Problems {
             p.push(format!("{at} needs a 'title'"));
             continue;
         };
+        if !text(event.get("title"), 63) {
+            p.push(format!("{at}.title is over 63 bytes"));
+        }
         // never negative: the board reads -1 as unknown
         match int(event.get("days")).filter(|d| *d >= 0) {
             Some(d) => days.push(d),
@@ -1198,6 +1224,9 @@ pub fn check_config(data: &Data) -> Problems {
             if sc.contains_key(key) && string(sc.get(key)).is_none() {
                 p.push(format!("{at}.{key} must be a string"));
             }
+        }
+        if string(sc.get("label")).is_some_and(|l| l.len() > 23) {
+            p.push(format!("{at}.label is over 23 bytes"));
         }
         if sc.contains_key("shows") && string(sc.get("shows")) != Some("mic") {
             p.push(format!("{at}.shows must be \"mic\""));

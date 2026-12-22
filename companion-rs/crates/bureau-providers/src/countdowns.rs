@@ -117,17 +117,41 @@ fn start_date(tzid: Option<&str>, value: &str, zone: &TimeZone) -> Option<Date> 
     Some(when.date()) // unknown zone: treat as local time
 }
 
-/// The next date of a yearly event that began on `start`, from `today` on. One on 29 February
+/// The next date of a yearly event that began on `start`, from `today` on; None when its `rule`
+/// (an RRULE in upper case) has ended: past its `UNTIL`, or its `COUNT` used up. One on 29 February
 /// falls on 1 March in a common year.
-fn next_yearly(start: Date, today: Date) -> Date {
-    let in_year = |year: i16| {
+fn next_yearly(start: Date, today: Date, rule: &str, zone: &TimeZone) -> Option<Date> {
+    let part = |name: &str| {
+        rule.split(';')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| k.trim() == name)
+            .map(|(_, v)| v.trim())
+    };
+    let number = |name: &str| part(name)?.parse::<i32>().ok().filter(|n| *n > 0);
+    let every = number("INTERVAL").unwrap_or(1);
+    let until = part("UNTIL").and_then(|v| start_date(None, v, zone));
+    let nth = |n: i32| {
+        let years = n.checked_mul(every)?;
+        let year = i16::try_from(i32::from(start.year()).checked_add(years)?).ok()?;
         let same_day = start.with().year(year).build();
         same_day.or_else(|_| Date::new(year, 3, 1)).ok()
     };
-    let this_year = in_year(today.year()).filter(|d| *d >= today);
-    this_year
-        .or_else(|| in_year(today.year().checked_add(1)?))
-        .unwrap_or(today)
+    // The last one not after this year; when that has been, the one after it.
+    let n = (i32::from(today.year()) - i32::from(start.year())).max(0) / every;
+    (n..=n + 1)
+        .filter(|n| number("COUNT").is_none_or(|count| *n < count))
+        .filter_map(nth)
+        .find(|d| *d >= today)
+        .filter(|d| until.is_none_or(|last| *d <= last))
+}
+
+/// Whether a reply is a calendar at all: a sign-in or error page can come with a 200 too.
+fn is_calendar(body: &str) -> bool {
+    const BEGIN: &str = "BEGIN:VCALENDAR";
+    body.trim_start_matches('\u{feff}')
+        .trim_start()
+        .get(..BEGIN.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(BEGIN))
 }
 
 struct Event {
@@ -135,6 +159,8 @@ struct Event {
     start: Option<Date>,
     rrule: String,
     status: String,
+    /// How deep in a part of the event (an alarm, `BEGIN:VALARM`): its lines are not the event's.
+    inner: u32,
 }
 
 /// The events of an ICS text, one logical (unfolded) line at a time.
@@ -154,14 +180,18 @@ impl IcsReader<'_> {
                 start: None,
                 rrule: String::new(),
                 status: String::new(),
+                inner: 0,
             });
         } else if line == "END:VEVENT" {
             if let Some(ev) = self.current.take()
                 && let Some(mut start) = ev.start
                 && ev.status != "CANCELLED"
             {
-                if ev.rrule.contains("FREQ=YEARLY") && start < today {
-                    start = next_yearly(start, today);
+                if ev.rrule.contains("FREQ=YEARLY")
+                    && start < today
+                    && let Some(next) = next_yearly(start, today, &ev.rrule, zone)
+                {
+                    start = next;
                 }
                 if start >= today {
                     let title = ev.title.filter(|t| !t.is_empty());
@@ -172,6 +202,14 @@ impl IcsReader<'_> {
         } else if let Some(ev) = self.current.as_mut()
             && let Some((head, value)) = line.split_once(':')
         {
+            match head {
+                "BEGIN" => ev.inner += 1,
+                "END" => ev.inner = ev.inner.saturating_sub(1),
+                _ => {}
+            }
+            if ev.inner > 0 {
+                return;
+            }
             let mut parts = head.split(';');
             let name = parts.next().unwrap_or("").to_uppercase();
             let tzid = parts
@@ -312,7 +350,11 @@ impl Countdowns {
             .web
             .get(&url, &[], MAX_BYTES, FETCH_TIMEOUT)
             .map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if !is_calendar(&body) {
+            return Err("the answer is not a calendar".into());
+        }
+        Ok(body)
     }
 
     fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
@@ -504,6 +546,51 @@ END:VCALENDAR\r
         assert!(!events.contains_key("Old meeting") && !events.contains_key("Weekly standup"));
         assert!(!events.contains_key("Cancelled thing"));
         assert!(parse("not a calendar", TODAY).is_empty());
+    }
+
+    #[test]
+    fn an_alarm_inside_an_event_does_not_rename_or_move_it() {
+        let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Dentist\r\n\
+            DTSTART;VALUE=DATE:20261201\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\n\
+            SUMMARY:Alarm notification\r\nDTSTART;VALUE=DATE:20270101\r\nEND:VALARM\r\n\
+            STATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(parse(text, TODAY), [("Dentist".into(), d(2026, 12, 1))]);
+        // What follows the alarm is the event's again; an alarm never closed ends with its event.
+        let gone = text.replace("CONFIRMED", "CANCELLED");
+        assert!(parse(&gone, TODAY).is_empty());
+        let open = format!(
+            "{}{}",
+            text.replace("END:VALARM\r\n", "")
+                .replace("END:VCALENDAR\r\n", ""),
+            text.replace("Dentist", "Second")
+        );
+        assert_eq!(parse(&open, TODAY).len(), 2);
+    }
+
+    #[test]
+    fn a_yearly_event_ends_and_skips_years_as_its_rule_says() {
+        let on = |start: &str, rule: &str| {
+            let text = format!(
+                "BEGIN:VEVENT\nSUMMARY:x\nDTSTART;VALUE=DATE:{start}\nRRULE:FREQ=YEARLY{rule}\nEND:VEVENT\n"
+            );
+            parse(&text, TODAY).first().map(|(_, when)| *when)
+        };
+        // TODAY is 2026-11-23.
+        assert_eq!(on("20200105", ""), Some(d(2027, 1, 5)));
+        assert_eq!(on("20200105", ";UNTIL=20270105"), Some(d(2027, 1, 5)));
+        assert_eq!(on("20200105", ";UNTIL=20270104"), None);
+        assert_eq!(on("20200105", ";UNTIL=20260105T000000Z"), None);
+        assert_eq!(on("20200105", ";COUNT=8"), Some(d(2027, 1, 5)));
+        assert_eq!(on("20200105", ";COUNT=7"), None);
+        assert_eq!(on("20201201", ";INTERVAL=2"), Some(d(2026, 12, 1)));
+        assert_eq!(on("20200105", ";INTERVAL=2"), Some(d(2028, 1, 5)));
+        assert_eq!(on("20210105", ";INTERVAL=2;COUNT=3"), None);
+        // Nonsense is no rule: every year, for ever.
+        assert_eq!(
+            on("20200105", ";INTERVAL=0;COUNT=x;UNTIL=soon"),
+            Some(d(2027, 1, 5))
+        );
+        assert_eq!(on("20200229", ""), Some(d(2027, 3, 1)));
     }
 
     #[test]
@@ -778,6 +865,24 @@ END:VCALENDAR\r
         clock.advance(100.0);
         web.queue(Ok(ICS.as_bytes().to_vec()));
         c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
+    }
+
+    #[test]
+    fn a_page_that_is_no_calendar_is_a_failure_and_the_events_stay() {
+        let (c, web, clock) = source(&["https://x/cal.ics"], vec![]);
+        web.queue(Ok(format!("\u{feff}{ICS}").into_bytes()));
+        let first = c.read_on(TODAY);
+        assert!(!titles(&first).is_empty());
+        clock.advance(31.0 * 60.0);
+        web.queue(Ok(b"<!doctype html><title>Sign in</title>".to_vec()));
+        assert_eq!(c.read_on(TODAY), first);
+        let why = c.failing().expect("reported");
+        assert!(why.contains("not a calendar"), "{why}");
+        // A calendar with nothing in it is one.
+        clock.advance(100.0);
+        web.queue(Ok(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_vec()));
+        assert_eq!(titles(&c.read_on(TODAY)), Vec::<String>::new());
         assert_eq!(c.failing(), None);
     }
 

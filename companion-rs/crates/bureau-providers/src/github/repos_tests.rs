@@ -552,6 +552,33 @@ fn minutes_are_asked_once_an_hour_and_a_refusal_only_leaves_them_out() {
         "https://api.github.com/users/me/settings/billing/usage?year=2026&month=12"
     );
 
+    // The hourly read fails for a while: the last number stays, for hours, not for ever.
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failing = down.clone();
+    let (web, clock) = (
+        Fake::new(move |a| {
+            if a.url.contains("billing/usage") && failing.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                status(502)
+            } else {
+                github_says(a)
+            }
+        }),
+        FakeClock::at(NOW),
+    );
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = read(&gh)["minutes"].clone();
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..5 {
+        clock.advance(3700.0);
+        assert_eq!(read(&gh)["minutes"], first);
+    }
+    clock.advance(3700.0);
+    assert!(read(&gh).get("minutes").is_none());
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    clock.advance(3700.0);
+    assert_eq!(read(&gh)["minutes"], first);
+
     // A token that may not read billing: no meter, and everything else is still there.
     let (web, clock) = (
         Fake::new(|a| {
