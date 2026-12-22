@@ -12,6 +12,9 @@ builds only; nothing here has met the board.
 - **STM buses no longer look old between two metro readings.** `age_s` was the older of the two
   parts, and the metro status is read every 5 minutes: buses read that minute turned grey for about
   half of the time. It is the buses' age now; the metro alone counts once its status is late.
+- **Transit app buses no longer look old between two rationed calls.** The board greys from 150 s and
+  the calls are at least 180 s apart. `age_s` is sent once a call is late (failing, refused, budget
+  spent, outside the hours), or past ten minutes: without `hours` the calls can be half an hour apart.
 - **`forgot` is not lost when it can't be queued** (`hub_port_send` says so): it goes with the next
   message.
 - **Lyrics come again after a `forgot`.** They answered it before `media` did, and the board drops

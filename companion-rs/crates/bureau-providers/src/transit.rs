@@ -53,6 +53,9 @@ const PER_ROUTE: u32 = 10;
 const KEEP_S: f64 = 3.0 * 3600.0;
 /// A row with nothing left is shown empty ("nothing coming") only this long.
 const FRESH_S: f64 = 10.0 * 60.0;
+/// How far past its turn a call may be before the reading it should have replaced counts as old
+/// (the feed reads once a minute).
+const LATE_S: f64 = 60.0;
 /// Metro status from an older call isn't shown.
 const LINES_STALE_S: f64 = 45.0 * 60.0;
 const RETRY_FIRST_S: f64 = 60.0;
@@ -839,12 +842,30 @@ impl TransitApp {
         if !in_window(&self.cfg.windows, &wall) {
             return false;
         }
+        self.every(inner, &wall)
+            .is_some_and(|every| now - inner.last_call >= every)
+    }
+
+    /// Seconds between calls as things stand; None when the month's budget is spent.
+    fn every(&self, inner: &Inner, wall: &Wall) -> Option<f64> {
         let calls = if wall.month_key() == inner.month {
             inner.calls
         } else {
             0
         };
-        interval(&self.cfg, calls, &wall).is_some_and(|every| now - inner.last_call >= every)
+        interval(&self.cfg, calls, wall)
+    }
+
+    /// Is a reading this old one the board should show as old? Not while the next call is only
+    /// waiting its turn: the calls are minutes apart by design and the departures are counted
+    /// down meanwhile. It is once that call is late (failing, refused, budget spent, outside the
+    /// hours), and past `FRESH_S` however far apart the calls are.
+    fn is_old(&self, inner: &Inner, now: f64, age: f64) -> bool {
+        let turn = match self.every(inner, &self.wall(now)) {
+            Some(every) if !inner.disabled => every,
+            _ => 0.0,
+        };
+        age > (turn + LATE_S).min(FRESH_S)
     }
 
     /// Spends one call from the month's budget, if one is due (checked again under the file's
@@ -1052,8 +1073,8 @@ impl TransitRead for TransitApp {
                 rows.iter().map(departure_json).collect::<Vec<_>>().into(),
             );
         }
-        // The departures are counted down from a reading this old (the board adds its own wait).
-        if !payload.is_empty() && age >= 1.0 {
+        // The board greys the departures by it (from 150 s, less than the time between two calls).
+        if !payload.is_empty() && self.is_old(&inner, now, age) {
             payload.insert("age_s".into(), (age as u64).into());
         }
         payload

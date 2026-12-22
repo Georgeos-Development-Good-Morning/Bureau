@@ -565,10 +565,14 @@ fn a_failing_service_is_reported_beside_the_reading_it_keeps() {
     );
     r.clock.advance_wall(130.0);
     let counted = r.app.read();
-    assert_eq!(counted["age_s"], 130, "counted down from 130 s ago");
-    r.clock.advance_wall(1800.0);
+    assert!(
+        counted.get("age_s").is_none(),
+        "the next call is not due yet"
+    );
+    r.clock.advance_wall(170.0);
     r.web.always(Err(WebError::Status(500)));
-    r.app.read();
+    let kept = r.app.read();
+    assert_eq!(kept["age_s"], 300, "its call failed: old, and how old");
     let why = r.app.trouble().expect("the failure is reported");
     assert!(why.starts_with("failing: HTTP 500"), "{why}");
     assert!(!why.contains("test-key"), "never the key: {why}");
@@ -577,6 +581,62 @@ fn a_failing_service_is_reported_beside_the_reading_it_keeps() {
     r.clock.advance_wall(10.0);
     r.app.read();
     assert_eq!(r.app.trouble(), None, "working again");
+}
+
+/// The board greys departures from 150 s, and two calls are at least 180 s apart: read every
+/// minute through a whole commute, a working service never looks old.
+#[test]
+fn a_working_service_never_looks_old_between_its_calls() {
+    let start = ts(2026, 12, 1, 7, 0); // Tuesday, a whole month's budget ahead
+    let r = rig(start);
+    for minute in 0..120 {
+        let now = start + f64::from(minute) * 60.0;
+        r.web.always(Ok(reply(now)));
+        let p = r.app.read();
+        assert!(p.get("departures").is_some(), "minute {minute}");
+        assert_eq!(p.get("age_s"), None, "minute {minute}");
+        r.clock.advance(60.0);
+    }
+    assert!(r.web.calls() < 60, "{} calls: far apart", r.web.calls());
+}
+
+/// Calls spread over whole days are up to half an hour apart: "Live" stops at ten minutes.
+#[test]
+fn a_reading_past_ten_minutes_is_old_even_before_the_next_call() {
+    let r = rig(ts(2026, 12, 1, 7, 0));
+    let app = TransitApp::new(
+        TransitAppConfig {
+            windows: Vec::new(),
+            ..config(r.dir.path())
+        },
+        r.web.clone(),
+        r.clock.clone(),
+    );
+    r.web.always(Ok(reply(ts(2026, 12, 1, 7, 10))));
+    app.read();
+    r.clock.advance(600.0);
+    assert_eq!(app.read().get("age_s"), None);
+    r.clock.advance(60.0);
+    assert_eq!(app.read()["age_s"], 660);
+    assert_eq!(r.web.calls(), 1, "no call was due");
+}
+
+#[test]
+fn a_reading_is_old_soon_after_the_budget_is_spent() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    let app = TransitApp::new(
+        TransitAppConfig {
+            reserve: 0,
+            monthly_calls: 1,
+            ..config(r.dir.path())
+        },
+        r.web.clone(),
+        r.clock.clone(),
+    );
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    app.read();
+    r.clock.advance(120.0);
+    assert_eq!(app.read()["age_s"], 120, "nothing will replace it");
 }
 
 #[test]
