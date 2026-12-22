@@ -4,6 +4,50 @@ Last updated 2026-12-22. Nothing below has been run on a physical board unless i
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
+## Fixes from the whole-repository review (2026-12-22)
+
+Bugs older than pass 6, on top of it. Host tests, the simulator, ESP-IDF builds and CI's Windows runner;
+nothing here has met the board or a person's own Windows.
+
+**Installer and tray app**
+
+- **`bureau-cli self-update` could not replace itself.** It waits for the setup, which can't overwrite a
+  running program: exit 6 every time. A program in use is now moved aside (`<name>.<n>.old`) and
+  the new one written in its place; the next setup or the uninstaller deletes it. The fix is in
+  the setup, so an installed 0.4.x can update itself to the first release that has it. CI's Windows job installs, updates from the
+  installed program and uninstalls with the real setup (`installer/test/run.ps1`).
+- **Uninstalling takes Bureau out of Claude Code's and omp's settings**, whose hooks would otherwise call a
+  program that is gone on every prompt.
+- **A folder picked by hand on the folder page** is held to the rules `/DIR=` was.
+- **Quit could hang the tray app**: a status change waited for the main thread while the main thread
+  waited for the companion to end. The drawing is handed over now, never waited for.
+
+**Board**
+
+- **Taps act on what was under the finger as it went down**: Agents' Show, GitHub tiles and pull requests,
+  shortcuts, the dock (the lights did already). Scenarios `*-gone`, `press-dock-gone`.
+- **An update over HTTPS** gave up at the first 12 s pause: esp-tls reports a receive that timed out as
+  `ESP_TLS_ERR_SSL_WANT_READ`, not httpd's timeout code. Board check owed: an upload at a weak signal.
+- **Another computer signing in** clears what the last one sent, also when the board never saw that one
+  go. **A session's first `diag`** is due at once also on the last session's socket number.
+- **A frame that fails half-way** closes its socket. **Settings** repaints on the UI task, not on
+  the net task's 4 KB stack, when the Wi-Fi changes.
+- **The charts** leave the seconds without a computer empty instead of joining what is either side.
+
+**Companion**
+
+- **Calendars**: an alarm's own title no longer replaces its event's; `UNTIL`, `COUNT` and `INTERVAL` of
+  a yearly event count; a page that is no calendar (a sign-in page with a 200) is a failure and
+  the events stay; a name whose lookup failed is never looked up again by the HTTP client, unjudged.
+- **Media position** moves on from when the player said it (browsers say it only on play, pause, seek).
+- **The microphone key** no longer says "muted" when one of the two default microphones would not open.
+- **GitHub**: one failed hourly read no longer hides the Actions minutes for an hour (the last number stays
+  6 hours, within its month); saving repositories in the window keeps those it never showed.
+- **A replaced companion** whose send fails reads what the board said first, and waits its turn.
+- **A panic's text** is only in the log, not in the window.
+- The mock board checks every text's length that PROTOCOL.md gives; CI tests every push to `main`
+  and builds with `--locked`.
+
 ## Architecture pass 6, fixes from the review of its pull request (2026-12-22)
 
 Bugs the pass itself brought in, on top of both halves below. Host tests, the simulator and the
@@ -181,8 +225,8 @@ board:
   reset).
 - From the firmware fixes of 2026-12-11: `diag` freeing stacks from the right server task, the
   shopping list saved before an update's restart, "Make new identity" erasing first.
-- Wi-Fi throughput with and without `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` (branch `perf/wifi-rx-iram`,
-  not merged; would free ~10 KB of DIRAM).
+- Wi-Fi throughput with and without `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` (in `main` since 2026-12-18; what to
+  measure: "Wi-Fi receive code in flash" above).
 - The signed-update profile on hardware (docs/SECURITY.md, "Verified so far", lists the bench
   test).
 - The dark screen (#7, "The companion is told when the screen is dark" below): bytes a minute while

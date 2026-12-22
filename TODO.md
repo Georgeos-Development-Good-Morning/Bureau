@@ -14,38 +14,38 @@ Order inside each step: quickest wins first.
 
 ## 2. Prove it on the board (P1, mostly waiting time)
 
-- [ ] #17 Board check for the architecture pass: done except memory after some hours. (S)
+- [x] #17 Board check for the architecture pass: done except memory after some hours (part of #4). (S)
 - [ ] #6 Sleep / Standby / wake on the real panel. (S)
 - [ ] #5 OTA rollback with a deliberately crashing image. (S)
 - [ ] #4 Overnight stability run (baseline in the issue). (M)
 
 ## 3. Security (P1–P2)
 
-- [ ] #2 OTA refuses lower-version firmware unless forced. (S) Mechanism built; host test and
+- [x] #2 OTA refuses lower-version firmware unless forced. (S) Mechanism built; host test and
   ESP-IDF build pass; run on the board 2026-11-29. Only meaningful with #2b. Still open in the
   issue: the signed-profile `secure_version` box.
 - [x] #2b The version's third part follows the commit (`firmware/version.cmake`: hours since
   2026-01-01 UTC), so an older commit is an older version with nothing to bump. ESP-IDF build
   and host test pass; not flashed. The next image on the board reports `0.2.8005` or later;
   older images then need `--force`. (S)
-- [ ] #1 Challenge-response sign-in, so the token never travels (protocol change). (L)
-      Until then, keep the board on a LAN you trust (the signed-update profile protects
-      updates, not the token).
+- [x] #1 The token no longer travels in the clear: every connection with it is encrypted and pinned
+      (#15), so no challenge-response sign-in was built. (L)
 
 ## 4. Companion and sleep (P2)
 
-- [ ] #10 `bureau doctor` warns: two companions, weak signal, VPN multicast. (M)
-- [ ] #7 `screen` message: no covers and slower stats while the screen is dark. (M)
+- [x] #10 `bureau doctor` warns: two companions, weak signal, VPN multicast. (M)
+- [ ] #7 `screen` message: no covers and slower stats while the screen is dark. Built 2026-12-14; the
+      bytes saved are still to be measured on the board. (M)
 - [ ] #12 Wi-Fi recovery after a router restart. (S)
 - [ ] #11 Touch accuracy and frame times. (M)
 - [ ] #16 Agents page: usage from every AI tool (omp providers, Codex, ...), not only Claude. (M)
 
 ## 5. Later (P3)
 
-- [ ] #14 Morning window choice, persistent DND override, page eviction. (S)
+- [ ] #14 Morning window choice, persistent DND override, page eviction. Built 2026-12-15; board check owed. (S)
 - [ ] #9 Wi-Fi power save while dark, measured. (S)
 - [ ] #8 Lower panel pixel clock while dark, bench-tested. (M)
-- [ ] #13 Hidden SSIDs, AZERTY keyboard. (M)
+- [ ] #13 Hidden SSIDs, AZERTY keyboard. Built 2026-12-15; board check owed. (M)
 - [ ] #15 Encrypted transport. (L) Phases 1-5 landed; phase 6 and the shopping page remain.
 
 ## Home network chores (no code)
