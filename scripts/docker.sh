@@ -7,7 +7,7 @@
 #   scripts/docker.sh host-tests        firmware host tests + the Rust TLS handshakes (CI: firmware-host-tests)
 #   scripts/docker.sh sim [ARGS]        build the simulator, then sweep.sh ARGS (e.g. --only REGEX, --bless)
 #   scripts/docker.sh ui                CI's ui job: ASan build, preview image, ASan sweep, render sweep
-#   scripts/docker.sh companion         cargo fmt --check, clippy -D warnings, test (Linux) in companion-rs
+#   scripts/docker.sh companion         cargo fmt --check (the tray app too), clippy -D warnings, test (Linux) in companion-rs
 #   scripts/docker.sh firmware          idf.py build size in CI's pinned ESP-IDF 6.1.1 image (firmware/build-docker)
 #   scripts/docker.sh firmware-signed   the signed-update profile, built unsigned (firmware/build-docker-signed)
 #   scripts/docker.sh ci                host-tests, ui, companion, firmware: what CI runs on Linux
@@ -153,6 +153,7 @@ ui() {
 companion() {
   dev 'cd companion-rs
        cargo fmt --all --check
+       cargo fmt --all --check --manifest-path app/Cargo.toml
        cargo clippy --workspace --all-targets -- -D warnings
        cargo test --workspace'
 }
@@ -174,10 +175,13 @@ firmware_signed() {
 }
 
 ci() {
-  local failed=()
+  local failed=() rc
   for step in host_tests ui companion firmware; do
     echo "=== $step ==="
-    "$step" || failed+=("$step")
+    # Its own shell, not `"$step" || ...`: there `set -e` is off inside the step, which then goes
+    # on past a failing build and answers for its last command only.
+    set +e; (set -e; "$step"); rc=$?; set -e
+    [ "$rc" = 0 ] || failed+=("$step")
   done
   if [ "${#failed[@]}" -gt 0 ]; then echo "failed: ${failed[*]}" >&2; exit 1; fi
   echo "all passed: host-tests ui companion firmware"
