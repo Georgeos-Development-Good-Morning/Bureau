@@ -79,7 +79,7 @@ static void set_text(lv_obj_t *l, const char *s)
 // redraws when it changes: the labels, "Now" and the next sun event follow the clock.
 static int now_minutes(void)
 {
-    ui_wx_clock_t c = ui_wx_clock_now();
+    ui_clock_t c = ui_clock_now();
     return c.set ? c.minutes : g_ui.weather.updated;
 }
 
@@ -174,7 +174,7 @@ static void hours_refresh(const ui_wx_view_t *wv)
         place_column(c->col, i, n);
         const bool now = wv->hour_first + i == wv->hour_now;
         char buf[16];
-        ui_wx_hour_label(wv, w, wv->hour_first + i, buf, sizeof(buf));
+        ui_wx_hour_label(wv, wv->hour_first + i, buf, sizeof(buf));
         set_text(c->label, buf);
         ui_text_color(c->label, now ? TK.text : TK.text2);
         draw_icon(c->icon, &c->drawn, h->code, h->is_day);
@@ -228,9 +228,9 @@ static void days_refresh(const ui_wx_view_t *wv)
         if (i >= n) continue;
         const ui_weather_day_t *d = &w->days[wv->day_first + i];
         place_column(c->col, i, n);
-        const bool is_today = ui_wx_day_is_today(wv, w, wv->day_first + i);
+        const bool is_today = ui_wx_day_is_today(wv, wv->day_first + i);
         char buf[16];
-        ui_wx_day_label(wv, w, wv->day_first + i, buf, sizeof(buf));
+        ui_wx_day_label(wv, wv->day_first + i, buf, sizeof(buf));
         set_text(c->label, buf);
         ui_text_color(c->label, is_today ? TK.text : TK.text2);
         draw_icon(c->icon, &c->drawn, d->code, true);

@@ -56,7 +56,7 @@ void ui_layer_restack(void)
         lv_obj_t *c = lv_obj_get_child(top, (int32_t)i);
         for (int k = 0; k < MAX_ROOTS; k++) {
             if (s_roots[k].obj != c) continue;
-            int r = ui_layers_rank(s_roots[k].layer);
+            int r = s_roots[k].layer;  // the layers are numbered from the bottom
             if (n && rank[n - 1] > r) sorted = false;
             order[n] = c;
             rank[n++] = (uint8_t)r;

@@ -14,12 +14,9 @@ static void test_order(void)
     static const int ORDER[] = {UI_LAYER_STANDBY, UI_LAYER_DIALOG, UI_LAYER_SETUP, UI_LAYER_NEEDS_YOU,
                                 UI_LAYER_UPDATE, UI_LAYER_ASK, UI_LAYER_TOAST, UI_LAYER_WAKE};
     CHECK(sizeof(ORDER) / sizeof(ORDER[0]) == UI_LAYER_COUNT);
-    for (int i = 0; i < UI_LAYER_COUNT; i++) CHECK(ui_layers_rank(ORDER[i]) == i);
-    // The progress outranks everything that can be up while it runs but the question, a toast and
+    for (int i = 0; i < UI_LAYER_COUNT; i++) CHECK(ORDER[i] == i);
+    // The progress is above everything that can be up while it runs but the question, a toast and
     // the waking touch, and it takes every touch itself: nothing under it can be pressed.
-    CHECK(ui_layers_rank(UI_LAYER_UPDATE) > ui_layers_rank(UI_LAYER_SETUP));
-    CHECK(ui_layers_rank(UI_LAYER_UPDATE) > ui_layers_rank(UI_LAYER_DIALOG));
-    CHECK(ui_layers_rank(UI_LAYER_UPDATE) > ui_layers_rank(UI_LAYER_NEEDS_YOU));
     CHECK(ui_layers_takes_touches(UI_LAYER_UPDATE) && ui_layers_takes_touches(UI_LAYER_STANDBY));
     CHECK(!ui_layers_takes_touches(UI_LAYER_TOAST));
 }

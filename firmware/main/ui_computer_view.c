@@ -18,9 +18,9 @@ int ui_cv_round(float pct)
 
 int ui_cv_tone(int kind, int pct)
 {
-    int warn = kind == UI_CV_DISK ? UI_CV_DISK_WARN : UI_CV_WARN;
-    int hot = kind == UI_CV_DISK ? UI_CV_DISK_HOT : UI_CV_HOT;
-    return pct >= hot ? UI_CV_HOTTONE : pct >= warn ? UI_CV_WARM : UI_CV_CALM;
+    int warn = kind == UI_CV_DISK ? UI_CV_DISK_WARN_PCT : UI_CV_WARN_PCT;
+    int hot = kind == UI_CV_DISK ? UI_CV_DISK_HOT_PCT : UI_CV_HOT_PCT;
+    return pct >= hot ? UI_CV_TONE_HOT : pct >= warn ? UI_CV_TONE_WARN : UI_CV_TONE_CALM;
 }
 
 void ui_cv_last_seen(int age_s, char *buf, int n)
@@ -127,10 +127,10 @@ void ui_computer_view(const ui_model_t *m, uint32_t now, bool last_numbers, ui_c
     if (ls && (m->caps & CAP_STATS_CPU)) top = ui_cv_round(ls->cpu_load);
     if (ls && (m->caps & CAP_STATS_GPU) && ui_cv_round(ls->gpu_load) > top) top = ui_cv_round(ls->gpu_load);
     if (ls && (m->caps & CAP_STATS_RAM)) ram = ui_cv_round(ls->ram_pct);
-    if (ram >= UI_CV_HOT && ram > top) top = ram;
+    if (ram >= UI_CV_HOT_PCT && ram > top) top = ram;
     bool hot_part = ls && (ls->cpu_temp >= 90 || ls->gpu_temp >= 90);
-    v->mood = top >= UI_CV_HOT || hot_part ? 2 : top >= UI_CV_WARN ? 1 : 0;
-    static const char *const MOOD[3] = {"Calm", "Busy", "High load"};
+    v->mood = top >= UI_CV_HOT_PCT || hot_part ? UI_CV_MOOD_HIGH : top >= UI_CV_WARN_PCT ? UI_CV_MOOD_BUSY : UI_CV_MOOD_CALM;
+    static const char *const MOOD[] = {[UI_CV_MOOD_CALM] = "Calm", [UI_CV_MOOD_BUSY] = "Busy", [UI_CV_MOOD_HIGH] = "High load"};
     v->mood_name = MOOD[v->mood];
     if (v->state == UI_CV_WAITING) snprintf(v->pill, sizeof(v->pill), "%s", "Waiting for the computer");
     else if (v->state == UI_CV_STALE) ui_cv_last_seen(ui_age_s(now, m->stats_tick), v->pill, sizeof(v->pill));

@@ -32,22 +32,22 @@ static void test_rounding_and_tone(void)
     g_ui.stats.cpu_load = 79.6f;
     ui_cv_t v;
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.m[0].pct == 80 && v.m[0].tone == UI_CV_WARM);
+    CHECK(v.m[0].pct == 80 && v.m[0].tone == UI_CV_TONE_WARN);
     g_ui.stats.cpu_load = 79.4f;
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.m[0].pct == 79 && v.m[0].tone == UI_CV_CALM);
+    CHECK(v.m[0].pct == 79 && v.m[0].tone == UI_CV_TONE_CALM);
     g_ui.stats.cpu_load = 91.5f;
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.m[0].pct == 92 && v.m[0].tone == UI_CV_HOTTONE);
+    CHECK(v.m[0].pct == 92 && v.m[0].tone == UI_CV_TONE_HOT);
     // The disk has its own limits, 85 and 95, wherever it is.
-    CHECK(ui_cv_tone(UI_CV_DISK, 84) == UI_CV_CALM && ui_cv_tone(UI_CV_DISK, 85) == UI_CV_WARM);
-    CHECK(ui_cv_tone(UI_CV_DISK, 94) == UI_CV_WARM && ui_cv_tone(UI_CV_DISK, 95) == UI_CV_HOTTONE);
-    CHECK(ui_cv_tone(UI_CV_RAM, 84) == UI_CV_WARM && ui_cv_tone(UI_CV_GPU, 92) == UI_CV_HOTTONE);
-    CHECK(ui_cv_tone(UI_CV_CPU, -1) == UI_CV_CALM);  // unknown is no alarm
+    CHECK(ui_cv_tone(UI_CV_DISK, 84) == UI_CV_TONE_CALM && ui_cv_tone(UI_CV_DISK, 85) == UI_CV_TONE_WARN);
+    CHECK(ui_cv_tone(UI_CV_DISK, 94) == UI_CV_TONE_WARN && ui_cv_tone(UI_CV_DISK, 95) == UI_CV_TONE_HOT);
+    CHECK(ui_cv_tone(UI_CV_RAM, 84) == UI_CV_TONE_WARN && ui_cv_tone(UI_CV_GPU, 92) == UI_CV_TONE_HOT);
+    CHECK(ui_cv_tone(UI_CV_CPU, -1) == UI_CV_TONE_CALM);  // unknown is no alarm
     reset(CAP_STATS_CPU | CAP_STATS_DISK);           // no GPU: the disk is the third meter
     g_ui.stats.disk_used_gb = 1600;                      // 85.9 % of 1863
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.n == 2 && v.m[1].kind == UI_CV_DISK && v.m[1].pct == 86 && v.m[1].tone == UI_CV_WARM);
+    CHECK(v.n == 2 && v.m[1].kind == UI_CV_DISK && v.m[1].pct == 86 && v.m[1].tone == UI_CV_TONE_WARN);
     CHECK(!v.disk_apart && v.disk.pct == 86);
 }
 
@@ -83,7 +83,7 @@ static void test_which_meters(void)
     CHECK(v.disk.pct == -1 && strcmp(v.disk_used, "\xE2\x80\x94 / 1,863 GB") == 0 && v.disk_free[0] == 0);
     g_ui.stats.cpu_load = -1;  // unknown stays unknown, never 0
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.m[0].pct == -1 && v.m[0].tone == UI_CV_CALM);
+    CHECK(v.m[0].pct == -1 && v.m[0].tone == UI_CV_TONE_CALM);
 }
 
 static void test_mood_and_last_seen(void)
@@ -91,25 +91,25 @@ static void test_mood_and_last_seen(void)
     ui_cv_t v;
     reset(CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK);
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.state == UI_CV_LIVE && v.mood == 0 && strcmp(v.pill, "Calm") == 0);
+    CHECK(v.state == UI_CV_LIVE && v.mood == UI_CV_MOOD_CALM && strcmp(v.pill, "Calm") == 0);
     g_ui.stats.gpu_load = 80;
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.mood == 1 && strcmp(v.pill, "Busy") == 0);
+    CHECK(v.mood == UI_CV_MOOD_BUSY && strcmp(v.pill, "Busy") == 0);
     g_ui.stats.gpu_load = 10;
     g_ui.stats.ram_pct = 85;  // RAM counts only once it is hot
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.mood == 0);
+    CHECK(v.mood == UI_CV_MOOD_CALM);
     g_ui.stats.ram_pct = 93;
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.mood == 2 && strcmp(v.mood_name, "High load") == 0);
+    CHECK(v.mood == UI_CV_MOOD_HIGH && strcmp(v.mood_name, "High load") == 0);
     g_ui.stats.ram_pct = 40;
     g_ui.stats.cpu_temp = 91;  // a part at 90 degrees
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.mood == 2);
+    CHECK(v.mood == UI_CV_MOOD_HIGH);
     g_ui.stats.cpu_temp = 50;
     g_ui.stats.disk_used_gb = 1860;  // a full disk is not a busy computer
     ui_computer_view(&g_ui, s_now, false, &v);
-    CHECK(v.mood == 0 && v.disk.tone == UI_CV_HOTTONE);
+    CHECK(v.mood == UI_CV_MOOD_CALM && v.disk.tone == UI_CV_TONE_HOT);
 
     // The computer went away: the last numbers stay for the pages that keep them, with its age.
     g_ui.have_stats = false;

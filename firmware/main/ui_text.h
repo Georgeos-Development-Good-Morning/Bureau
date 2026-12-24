@@ -63,6 +63,14 @@ const char *ui_greeting(const struct tm *tm);
 // A failure reason from `action_result`, shown as sent. NULL becomes "".
 const char *ui_reason_text(const char *error);
 
+// The board's clock: the local date as yyyymmdd, minutes after midnight, weekday. !set: no clock yet.
+typedef struct {
+    bool set;
+    int ymd, minutes, wday;
+} ui_clock_t;
+ui_clock_t ui_clock_of(const struct tm *tm);
+ui_clock_t ui_clock_now(void);
+
 // Days from `now` to a countdown's date: counted from the date when the board's clock is set (`now`
 // is not NULL, tm_year >= 120) and the event came with a full date, else the days the computer
 // sent (< 0: unknown). An event whose date has passed is -1 (unknown), not a negative number.

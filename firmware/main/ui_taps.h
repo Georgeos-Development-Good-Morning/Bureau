@@ -8,10 +8,11 @@
 // the pending look on top of it. The pages only call this and draw; none of them keeps the
 // state, so a tap made on Home reads the same on the Lights page.
 //
-// An entry belongs to a light by its id, never by its place in g_ui.lights: it survives a reordered or
-// shortened list and is dropped only when its light is gone (the places in the calls below, and the bits
-// returned, are the light's place now). A card or chip acts on the light it showed when the finger went
-// down (ui_taps_hold), not on whoever has that place when the finger lifts.
+// An entry belongs to a light by its id, never by its place in g_ui.lights: it is asked and read by id,
+// survives a reordered or shortened list and is dropped only when its light is gone. Only the masks
+// returned are by place (the light's place now): they say which cards to paint again. A card or chip acts
+// on the light it showed when the finger went down (ui_taps_hold), not on whoever has that place when the
+// finger lifts.
 //
 // Hiding and showing (Edit on the Lights page) is a second, smaller ledger keyed by the entry's
 // id: ui_set_light_entries() settles it, the same refusals and timeout.
@@ -53,19 +54,19 @@ typedef struct {
 // Is `a` within TAP_RGB_TOL of `b` on every channel?
 bool ui_taps_rgb_near(int32_t a, int32_t b);
 
-// Light i's entry (state TAP_NONE when nothing is asked of it). Never NULL for 0 <= i < UI_MAX_LIGHTS.
-const ui_tap_t *ui_tap(int i);
-bool ui_taps_pending(int i);
+// The entry of light `id` (state TAP_NONE when nothing is asked of it, or there is no such light). Never NULL.
+const ui_tap_t *ui_tap(const char *id);
+bool ui_taps_pending(const char *id);
 // The on/off state a pending tap asked for: 0 / 1, -1 when it asked for no state (or nothing is pending).
-int ui_taps_want(int i);
+int ui_taps_want(const char *id);
 uint8_t ui_taps_pending_mask(void);  // a bit per light
 bool ui_taps_busy(void);             // any entry still has a clock running
 
-// A tap on light i (g_ui.lights[i]). Returns the action to send to the companion
+// A tap on light `id`. Returns the action to send to the companion
 // (hub_session_send_action("light", ...)), valid until the next call, or NULL when the tap is
 // ignored: no such light, the same toggle / on / off is already pending (a second tap would
 // send another toggle and undo the first), or the scene was just run (it still reads "Sent").
-const char *ui_taps_tap(int i, int verb, int on, int32_t arg);
+const char *ui_taps_tap(const char *id, int verb, int on, int32_t arg);
 
 // A `lights` message came: settles every pending entry the new state answers; entries whose
 // light is gone are dropped. Returns a bit per light whose entry changed.
@@ -79,11 +80,10 @@ uint8_t ui_taps_refuse(const ui_action_result_t *res);
 uint32_t ui_taps_refusals(void);
 // Time: pending entries time out, outcomes expire. Returns a bit per light that changed.
 uint8_t ui_taps_tick(void);
-// The finger went down on what shows light i (g_ui.lights[i], as the screen shows it now): holds that
-// light by its id. ui_taps_held() is where it is when the finger lifts: `fallback` when nothing was
-// held, -1 when the light is gone from the list since.
-void ui_taps_hold(int i);
-int ui_taps_held(int fallback);
+// The finger went down on what shows light `id` (NULL: none). ui_taps_held() is that light when the finger
+// lifts; NULL when it is gone from the list since, the computer left meanwhile, or nothing was held.
+void ui_taps_hold(const char *id);
+const ui_light_t *ui_taps_held(void);
 // The computer went away: nothing is pending any more.
 void ui_taps_clear(void);
 

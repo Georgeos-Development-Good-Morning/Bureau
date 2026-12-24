@@ -613,7 +613,7 @@ static void forget_pc_data(void)
 static void date_check(void)
 {
     static int s_ymd;
-    int ymd = ui_wx_clock_now().ymd;  // 0 while the clock is not set
+    int ymd = ui_clock_now().ymd;  // 0 while the clock is not set
     if (ymd == s_ymd) return;
     s_ymd = ymd;
     if (ymd == 0) return;

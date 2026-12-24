@@ -540,7 +540,7 @@ static void system_refresh(void)
     if (!lv_obj_has_flag(s_spark, LV_OBJ_FLAG_HIDDEN)) {
         ui_chart_history(s_spark, s_spark_ser, g_ui.hist[0]);
         const ui_cv_meter_t *cpu = s_cv.n && s_cv.m[0].kind == UI_CV_CPU ? &s_cv.m[0] : NULL;
-        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_tone_color(cpu ? cpu->tone : UI_CV_CALM, TK.metric[0])));
+        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_tone_color(cpu ? cpu->tone : UI_CV_TONE_CALM, TK.metric[0])));
         lv_chart_refresh(s_spark);
     }
 }
@@ -784,17 +784,18 @@ static void lights_refresh(void);
 // The chip acts on the light it showed when the finger went down, whatever the list does before it lifts.
 static void chip_down_cb(lv_event_t *e)
 {
-    ui_taps_hold((int)(intptr_t)lv_event_get_user_data(e));
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_taps_hold(i < g_ui.n_lights ? g_ui.lights[i].id : NULL);
 }
 
 static void chip_cb(lv_event_t *e)
 {
-    int i = ui_taps_held((int)(intptr_t)lv_event_get_user_data(e));
-    if (i < 0 || i >= g_ui.n_lights) return;
-    ui_light_t *l = &g_ui.lights[i];
+    (void)e;
+    const ui_light_t *l = ui_taps_held();
+    if (!l) return;
     if (l->scene) {
-        if (ui_tap(i)->state == TAP_SENT) return;  // just sent: a double tap runs it once
-        ui_lights_ask(i, TAP_RUN, -1);  // through the ledger, so the Lights page says "Sent" too
+        if (ui_tap(l->id)->state == TAP_SENT) return;  // just sent: a double tap runs it once
+        ui_lights_ask(l, TAP_RUN, -1);  // through the ledger, so the Lights page says "Sent" too
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
@@ -812,8 +813,8 @@ static void chip_cb(lv_event_t *e)
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
     // A second tap while that is pending would send another toggle and undo the first.
-    if (ui_taps_pending(i)) return;
-    ui_lights_ask(i, TAP_TOGGLE, l->on == 1 ? 0 : 1);  // sends, starts the clock, tells the pages
+    if (ui_taps_pending(l->id)) return;
+    ui_lights_ask(l, TAP_TOGGLE, l->on == 1 ? 0 : 1);  // sends, starts the clock, tells the pages
 }
 
 static void lights_build(lv_obj_t *t, ui_pal_t p)
@@ -824,7 +825,7 @@ static void lights_build(lv_obj_t *t, ui_pal_t p)
         lv_obj_set_style_radius(c, UI_R_CHIP, 0);
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(c, chip_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
-        lv_obj_add_event_cb(c, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(c, chip_cb, LV_EVENT_CLICKED, NULL);
         s_li_chip[i] = c;
         s_li_name[i] = ui_label(c, FT.label, p.fg, "");
         lv_obj_set_style_text_align(s_li_name[i], LV_TEXT_ALIGN_CENTER, 0);
@@ -859,7 +860,7 @@ static void lights_refresh(void)
         if (!shown) continue;
         const ui_light_t *l = &g_ui.lights[i];
         ui_light_view_t v;  // the chip paints the light view: lit, unknown (fainter), not responding
-        ui_light_view(l, ui_tap(i), g_ui.online, &v);
+        ui_light_view(l, ui_tap(l->id), g_ui.online, &v);
         bool lit = v.lit;
         uint32_t bg, fg;
         if (TK.fill_tiles) {

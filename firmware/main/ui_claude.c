@@ -38,6 +38,7 @@
 
 #include "ui_actions.h"
 #include "ui_claude_view.h"
+#include "ui_held.h"
 #include "ui_internal.h"
 
 #define USAGE_W    320
@@ -308,22 +309,20 @@ bool ui_claude_show(int i)
 
 // "Show" acts on the session its row had when the finger went down: a `claude` message can reorder
 // the rows before it lifts.
-static char s_show_held[sizeof(((ui_claude_session_t *)0)->id)];
+static ui_held_t s_show_held;
 
 static void show_down_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    s_show_held[0] = 0;
-    if (i < g_ui.claude.n_sessions) snprintf(s_show_held, sizeof(s_show_held), "%s", g_ui.claude.sessions[i].id);
+    UI_HOLD_AT(&s_show_held, g_ui.claude.sessions, g_ui.claude.n_sessions, i);
 }
 
 static void show_cb(lv_event_t *e)
 {
     (void)e;
-    for (int i = 0; s_show_held[0] && i < g_ui.claude.n_sessions; i++) {
-        if (strcmp(g_ui.claude.sessions[i].id, s_show_held) != 0) continue;
-        if (ui_claude_show(i)) show_texts_refresh();  // "..." until the computer answers
-        return;
+    // Not there any more: -1, which shows nothing.
+    if (ui_claude_show(UI_HELD_IN(&s_show_held, g_ui.claude.sessions, g_ui.claude.n_sessions))) {
+        show_texts_refresh();  // "..." until the computer answers
     }
 }
 

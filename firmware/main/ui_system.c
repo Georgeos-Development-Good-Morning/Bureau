@@ -6,7 +6,7 @@
 // Without a GPU (Macs) the disk takes the third gauge. Cards whose capability
 // is missing leave and the others take the room; with nothing for the bottom
 // row the gauges grow to the full height. Colours follow the load: a gauge
-// turns amber from UI_CV_WARN and red from UI_CV_HOT (the disk: UI_CV_DISK_*), its card warms up,
+// turns amber from UI_CV_WARN_PCT and red from UI_CV_HOT_PCT (the disk: UI_CV_DISK_*), its card warms up,
 // and the header says "Calm", "Busy" or "High load". Once the computer goes
 // away the last numbers stay, greyed, with "Last seen 4 min ago": never zeros.
 //
@@ -127,15 +127,12 @@ static void temp_text(float c, char *buf, int n)
     else snprintf(buf, n, "%d%s", ui_degrees(c), ui_temp_unit());
 }
 
-// A meter's tone as a colour: the kind's own while calm, amber, red.
-static uint32_t tone_color(int tone, uint32_t normal) { return ui_tone_color(tone, normal); }
-
 // Header pill: the mood, "Last seen 4 min ago" or "Waiting for the computer" (ui_computer_view.c).
 static void pill_text(char *buf, int n, uint32_t *color)
 {
     snprintf(buf, n, "%s", CV.pill);
     *color = CV.state == UI_CV_WAITING ? TK.warn : CV.state == UI_CV_STALE ? TK.stale
-             : CV.mood == 2 ? TK.hot : CV.mood == 1 ? TK.warn : TK.ok;
+             : CV.mood == UI_CV_MOOD_HIGH ? TK.hot : CV.mood == UI_CV_MOOD_BUSY ? TK.warn : TK.ok;
 }
 
 static void set_text(lv_obj_t *l, const char *s)
@@ -201,13 +198,13 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
     const ui_cv_meter_t *mt = meter_of(g->kind);
     int pct = mt->pct;
     uint32_t base = kind_color(g->kind);
-    uint32_t c = stale ? TK.stale : tone_color(mt->tone, base);
+    uint32_t c = stale ? TK.stale : ui_tone_color(mt->tone, base);
     char buf[40];
 
     // Card warms up under load.
     uint32_t card = TK.surface;
-    if (!stale && mt->tone == UI_CV_HOTTONE) card = ui_mix(TK.hot, TK.surface, TK.dark ? 10 : 7);
-    else if (!stale && mt->tone == UI_CV_WARM) card = ui_mix(TK.warn, TK.surface, TK.dark ? 7 : 6);
+    if (!stale && mt->tone == UI_CV_TONE_HOT) card = ui_mix(TK.hot, TK.surface, TK.dark ? 10 : 7);
+    else if (!stale && mt->tone == UI_CV_TONE_WARN) card = ui_mix(TK.warn, TK.surface, TK.dark ? 7 : 6);
     ui_bg(g->card, card);
     ui_bg(g->dot, stale ? TK.stale : base);
 
@@ -231,7 +228,7 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
         ui_arc_set(g->arc, 0);
         gauge_value_place(g);
     } else {
-        ui_text_color(g->value, stale ? TK.text3 : mt->tone != UI_CV_CALM ? c : TK.text);
+        ui_text_color(g->value, stale ? TK.text3 : mt->tone != UI_CV_TONE_CALM ? c : TK.text);
         ui_text_color(g->unit, stale ? TK.text3 : TK.text2);
         int from = g->shown < 0 ? 0 : g->shown;
         if (from == pct || !ANIM || !s_shown) {
@@ -386,7 +383,7 @@ static void disk_refresh(bool stale)
     set_text(s_disk_pct, buf);
     ui_value_text(s_disk_used, CV.disk_used, stale ? TK.text3 : TK.text);
     set_text(s_disk_free, CV.disk_free);
-    uint32_t c = stale ? TK.stale : tone_color(CV.disk.tone, TK.id[UI_ID_SYSTEM]);
+    uint32_t c = stale ? TK.stale : ui_tone_color(CV.disk.tone, TK.id[UI_ID_SYSTEM]);
     lv_obj_set_style_bg_color(s_disk_bar, UI_HEX(c), LV_PART_INDICATOR);
     lv_bar_set_value(s_disk_bar, pct, LV_ANIM_OFF);
 }
@@ -584,7 +581,7 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
 {
     const ui_cv_meter_t *mt = meter_of(c->kind);
     int pct = mt->pct;
-    uint32_t col = stale ? TK.stale : tone_color(mt->tone, kind_color(c->kind));
+    uint32_t col = stale ? TK.stale : ui_tone_color(mt->tone, kind_color(c->kind));
     char buf[40];
     if (pct < 0) {
         ui_value_text(c->value, NULL, TK.text);
@@ -592,7 +589,7 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
         lv_bar_set_value(c->bar, 0, LV_ANIM_OFF);
     } else {
         lv_label_set_text_fmt(c->value, "%d", pct);
-        ui_text_color(c->value, stale ? TK.text3 : mt->tone != UI_CV_CALM ? col : TK.text);
+        ui_text_color(c->value, stale ? TK.text3 : mt->tone != UI_CV_TONE_CALM ? col : TK.text);
         ui_show(c->unit, true);
         lv_obj_align_to(c->unit, c->value, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -(FT.display->base_line - FT.metric->base_line));
         lv_bar_set_value(c->bar, pct, LV_ANIM_OFF);

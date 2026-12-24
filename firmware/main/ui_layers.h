@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// In order from the bottom (0): a higher one covers a lower one.
 typedef enum {
     UI_LAYER_STANDBY,    // the clock screen
     UI_LAYER_DIALOG,     // a dialog, a choice or a sheet
@@ -41,7 +42,5 @@ bool ui_layers_may_open(ui_layers_t open, int layer, ui_open_t how);
 ui_layers_t ui_layers_closes(int layer);
 // Whether something that is up keeps Standby and screen-off away on idle.
 bool ui_layers_holds_standby(ui_layers_t open);
-// Place from the bottom (0) in the stack: what is higher covers what is lower.
-int ui_layers_rank(int layer);
 // Whether a layer takes every touch on the screen, so that nothing under it can be pressed.
 bool ui_layers_takes_touches(int layer);

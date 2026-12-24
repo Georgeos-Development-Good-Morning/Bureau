@@ -215,6 +215,25 @@ static long days_from_civil(int y, int m, int d)
     return era * 146097 + doe - 719468;
 }
 
+ui_clock_t ui_clock_of(const struct tm *tm)
+{
+    ui_clock_t c = {0};
+    if (!tm || tm->tm_year < 120) return c;
+    c.set = true;
+    c.ymd = (tm->tm_year + 1900) * 10000 + (tm->tm_mon + 1) * 100 + tm->tm_mday;
+    c.minutes = tm->tm_hour * 60 + tm->tm_min;
+    c.wday = tm->tm_wday;
+    return c;
+}
+
+ui_clock_t ui_clock_now(void)
+{
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return ui_clock_of(&tm);
+}
+
 int ui_countdown_days(const ui_countdown_t *e, const struct tm *now)
 {
     if (!now || now->tm_year < 120 || e->year < 2000 || e->month < 1 || e->month > 12 || e->day < 1 || e->day > 31)

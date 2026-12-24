@@ -8,25 +8,6 @@
 
 #define DASH "\xE2\x80\x94"
 
-ui_wx_clock_t ui_wx_clock(const struct tm *tm)
-{
-    ui_wx_clock_t c = {0};
-    if (!tm || tm->tm_year < 120) return c;
-    c.set = true;
-    c.ymd = (tm->tm_year + 1900) * 10000 + (tm->tm_mon + 1) * 100 + tm->tm_mday;
-    c.minutes = tm->tm_hour * 60 + tm->tm_min;
-    c.wday = tm->tm_wday;
-    return c;
-}
-
-ui_wx_clock_t ui_wx_clock_now(void)
-{
-    time_t t = time(NULL);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    return ui_wx_clock(&tm);
-}
-
 void ui_wx_time_text(int minutes, bool h24, char *buf, int n, const char **ampm)
 {
     int h = minutes / 60, m = minutes % 60;
@@ -70,11 +51,11 @@ static const char *uv_level(int uv)
     return uv <= 2 ? "Low" : uv <= 5 ? "Moderate" : uv <= 7 ? "High" : uv <= 10 ? "Very high" : "Extreme";
 }
 
-static bool dated(const ui_weather_t *w, const ui_wx_clock_t *c) { return c->set && w->date > 0; }
+static bool dated(const ui_weather_t *w, const ui_clock_t *c) { return c->set && w->date > 0; }
 
 // Which entry is today: 0 is the first day (the top-level fields), k > 0 is days[k]; -1 when the
 // forecast has no entry for today's date. Without a clock (or dates) the first is today.
-static int today_index(const ui_weather_t *w, const ui_wx_clock_t *c)
+static int today_index(const ui_weather_t *w, const ui_clock_t *c)
 {
     if (!dated(w, c) || c->ymd == w->date) return 0;
     for (int k = 1; k < w->n_days; k++) {
@@ -157,10 +138,11 @@ static void details(const ui_weather_t *w, bool imperial, bool h24, int minutes,
     for (int i = 0; i < UI_WXD_COUNT; i++) v->any_detail |= d[i].value[0] != 0;
 }
 
-void ui_weather_view(const ui_weather_t *w, const ui_wx_clock_t *clock, bool imperial, bool h24, ui_wx_view_t *v)
+void ui_weather_view(const ui_weather_t *w, const ui_clock_t *clock, bool imperial, bool h24, ui_wx_view_t *v)
 {
     memset(v, 0, sizeof(*v));
     v->clock = *clock;
+    v->w = w;
     v->h24 = h24;
     v->hour_now = -1;
     v->kind = w->code >= 0 ? ui_wx_kind(w->code) : UI_WX_UNKNOWN;
@@ -201,26 +183,26 @@ void ui_weather_view(const ui_weather_t *w, const ui_wx_clock_t *clock, bool imp
 
 void ui_weather_view_now(const ui_model_t *m, ui_wx_view_t *v)
 {
-    ui_wx_clock_t c = ui_wx_clock_now();
+    ui_clock_t c = ui_clock_now();
     ui_weather_view(&m->weather, &c, m->set.on[SET_FAHRENHEIT], m->set.on[SET_CLOCK_24H], v);
 }
 
-void ui_wx_hour_label(const ui_wx_view_t *v, const ui_weather_t *w, int i, char *buf, int n)
+void ui_wx_hour_label(const ui_wx_view_t *v, int i, char *buf, int n)
 {
-    const ui_weather_hour_t *h = &w->hours[i];
+    const ui_weather_hour_t *h = &v->w->hours[i];
     if (i == v->hour_now) snprintf(buf, n, "Now");
     else if (v->h24) snprintf(buf, n, "%02d:00", h->hour);
     else snprintf(buf, n, "%d %s", h->hour % 12 ? h->hour % 12 : 12, h->hour < 12 ? "AM" : "PM");
 }
 
-bool ui_wx_day_is_today(const ui_wx_view_t *v, const ui_weather_t *w, int i)
+bool ui_wx_day_is_today(const ui_wx_view_t *v, int i)
 {
-    if (!dated(w, &v->clock)) return i == 0;
-    return w->days[i].date == v->clock.ymd;
+    if (!dated(v->w, &v->clock)) return i == 0;
+    return v->w->days[i].date == v->clock.ymd;
 }
 
-void ui_wx_day_label(const ui_wx_view_t *v, const ui_weather_t *w, int i, char *buf, int n)
+void ui_wx_day_label(const ui_wx_view_t *v, int i, char *buf, int n)
 {
-    if (ui_wx_day_is_today(v, w, i)) snprintf(buf, n, "Today");
-    else snprintf(buf, n, "%.3s", ui_weekday(w->days[i].wday));
+    if (ui_wx_day_is_today(v, i)) snprintf(buf, n, "Today");
+    else snprintf(buf, n, "%.3s", ui_weekday(v->w->days[i].wday));
 }

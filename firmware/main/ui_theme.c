@@ -186,7 +186,7 @@ uint32_t ui_ink_on(uint32_t fill)
 
 uint32_t ui_tone_color(int tone, uint32_t normal)
 {
-    return tone >= UI_CV_HOTTONE ? TK.hot : tone >= UI_CV_WARM ? TK.warn : normal;
+    return tone >= UI_CV_TONE_HOT ? TK.hot : tone >= UI_CV_TONE_WARN ? TK.warn : normal;
 }
 
 uint32_t ui_readable_accent(uint32_t c)

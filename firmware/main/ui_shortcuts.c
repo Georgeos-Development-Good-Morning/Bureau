@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "ui_actions.h"
+#include "ui_held.h"
 #include "ui_internal.h"
 
 #define LIP       5     // the key's bottom edge, px
@@ -149,13 +150,12 @@ static void timer_cb(lv_timer_t *t)
 
 // A key runs the shortcut it showed when the finger went down: a `config` message can put another
 // one there before it lifts.
-static char s_held[sizeof(g_ui.shortcuts[0].id)];
+static ui_held_t s_held;
 
 static void key_down_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    s_held[0] = 0;
-    if (i < g_ui.n_shortcuts) snprintf(s_held, sizeof(s_held), "%s", g_ui.shortcuts[i].id);
+    UI_HOLD_AT(&s_held, g_ui.shortcuts, g_ui.n_shortcuts, i);
 }
 
 static void key_cb(lv_event_t *e)
@@ -163,9 +163,8 @@ static void key_cb(lv_event_t *e)
     (void)e;
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;  // a swipe across the keys is not a tap
-    int i = 0;
-    while (i < g_ui.n_shortcuts && strcmp(g_ui.shortcuts[i].id, s_held) != 0) i++;
-    if (!s_held[0] || i >= g_ui.n_shortcuts) return;
+    int i = UI_HELD_IN(&s_held, g_ui.shortcuts, g_ui.n_shortcuts);
+    if (i < 0) return;
     ui_actions_send(UI_ACT_SHORTCUT, g_ui.shortcuts[i].id);  // with the computer away: "Not sent"
     key_feedback(i);
     if (s_timer) lv_timer_resume(s_timer);

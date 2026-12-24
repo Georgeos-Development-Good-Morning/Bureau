@@ -129,9 +129,9 @@ void ui_nav_badges(void);
 // Lights (ui_lights.c): a light the companion is still looking for or can't reach gets no
 // request, only a toast saying why. Returns true when it did that (the caller sends nothing).
 bool ui_lights_explain(const ui_light_t *l);
-// Asks the tap ledger (ui_taps.h) for `verb` on light i (TAP_TOGGLE / TAP_SET with `on`), sends
+// Asks the tap ledger (ui_taps.h) for `verb` on light `l`, one of g_ui.lights (TAP_TOGGLE / TAP_SET with `on`), sends
 // it, starts the timer and tells the pages. Nothing happens when a second tap is ignored.
-void ui_lights_ask(int i, int verb, int on);
+void ui_lights_ask(const ui_light_t *l, int verb, int on);
 
 // System's Internet view (ui_internet.c), inside that page's body: built with it, shown or not by it.
 void ui_internet_build(lv_obj_t *body);

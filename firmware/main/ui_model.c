@@ -96,6 +96,12 @@ const char *ui_repeat_word(int repeat)
     return repeat == UI_REPEAT_ALL ? "all" : repeat == UI_REPEAT_ONE ? "one" : "off";
 }
 
+// What the player says of shuffle or repeat (-1: no word, so it is not offered).
+static void mode_report(ui_pending_t *p, int said)
+{
+    ui_pending_report(p, said, p->asked, said >= 0, 0, UI_MODE_PENDING_MS, ui_model_now());
+}
+
 void ui_set_media(const ui_media_t *m)
 {
     bool has_track = m && m->title && *m->title;
@@ -132,11 +138,8 @@ void ui_set_media(const ui_media_t *m)
     ui_pending_report(&g_ui.media.vol, vol, g_ui.media.vol.asked, g_ui.media.can_volume, 1, UI_VOL_PENDING_MS,
                       ui_model_now());
     g_ui.media.volume = g_ui.media.vol.shown;
-    for (int i = 0; i < 2; i++) {  // shuffle, repeat: the player's word or nothing; no word, not offered
-        int said = has_track ? (i ? m->repeat : m->shuffle) : -1;
-        ui_pending_report(i ? &g_ui.media.repeat : &g_ui.media.shuffle, said, i ? g_ui.media.repeat.asked : g_ui.media.shuffle.asked,
-                          said >= 0, 0, UI_MODE_PENDING_MS, ui_model_now());
-    }
+    mode_report(&g_ui.media.shuffle, has_track ? m->shuffle : -1);
+    mode_report(&g_ui.media.repeat, has_track ? m->repeat : -1);
     g_ui.media.playing = m && m->playing;
     g_ui.media.has_accent = has_track && m->has_accent;
     g_ui.media.accent = has_track ? m->accent : 0;

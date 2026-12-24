@@ -176,7 +176,7 @@ uint32_t ui_mix_hue(uint32_t from, uint32_t to, int t);
 int ui_luma(uint32_t c);
 // Readable text colour (dark ink or white) on the given fill.
 uint32_t ui_ink_on(uint32_t fill);
-// A meter's tone (UI_CV_CALM, UI_CV_WARM, UI_CV_HOTTONE) as a colour: `normal` while calm, TK.warn, TK.hot.
+// A meter's tone (UI_CV_TONE_CALM, UI_CV_TONE_WARN, UI_CV_TONE_HOT) as a colour: `normal` while calm, TK.warn, TK.hot.
 uint32_t ui_tone_color(int tone, uint32_t normal);
 // A colour (e.g. album artwork's) nudged until it reads on the theme's surfaces.
 uint32_t ui_readable_accent(uint32_t c);

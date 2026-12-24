@@ -189,20 +189,20 @@ static void show_light(int i)
 }
 
 // Home's chip (through ui_lights_ask) and this page both come here.
-static void request(int i, int verb, int on, int32_t arg)
+static void request(const ui_light_t *l, int verb, int on, int32_t arg)
 {
     uint8_t before = ui_taps_pending_mask();
-    if (i >= 0 && i < g_ui.n_lights) ui_light_group_rule(&g_ui.lights[i], &verb, &on);  // a group is never toggled
-    const char *action = ui_taps_tap(i, verb, on, arg);
+    ui_light_group_rule(l, &verb, &on);  // a group is never toggled
+    const char *action = ui_taps_tap(l->id, verb, on, arg);
     if (!action) return;  // ignored: a second tap while the first is pending
     hub_session_send_action("light", action);
     timer_wake();
-    show_light(i);
+    show_light((int)(l - g_ui.lights));
     // Home's chips pulse while their light is pending: tell them when that changed.
     if (ui_taps_pending_mask() != before) ui_nav_broadcast(UI_EV_LIGHTS);
 }
 
-void ui_lights_ask(int i, int verb, int on) { request(i, verb, on, 0); }
+void ui_lights_ask(const ui_light_t *l, int verb, int on) { request(l, verb, on, 0); }
 
 static void timer_cb(lv_timer_t *t)
 {
@@ -288,18 +288,19 @@ bool ui_lights_explain(const ui_light_t *l)
 // be reordered or shortened (a `lights` message) before it lifts, and the place then has another light.
 static void down_cb(lv_event_t *e)
 {
-    ui_taps_hold(*(int *)lv_event_get_user_data(e));
+    int i = *(int *)lv_event_get_user_data(e);
+    ui_taps_hold(i >= 0 && i < g_ui.n_lights ? g_ui.lights[i].id : NULL);
 }
 
 static void toggle_cb(lv_event_t *e)
 {
-    int i = ui_taps_held(((card_t *)lv_event_get_user_data(e))->light);
-    if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
-    const ui_light_t *l = &g_ui.lights[i];
+    (void)e;
+    const ui_light_t *l = ui_taps_held();
+    if (was_swipe() || !l) return;
     ui_light_tap_t tap = ui_light_tap(l);
     if (tap.what == UI_LIGHT_TAP_EXPLAIN) ui_lights_explain(l);
     // UI_LIGHT_TAP_CHOOSE: the On / Off buttons decide; a tap on the card would be a guess.
-    if (tap.what == UI_LIGHT_TAP_ASK) request(i, tap.verb, tap.on, 0);
+    if (tap.what == UI_LIGHT_TAP_ASK) request(l, tap.verb, tap.on, 0);
 }
 
 // The level inside the fill once it is wide enough, else just after its end.
@@ -314,15 +315,9 @@ static void refresh(void);
 static void slider_cb(lv_event_t *e)
 {
     card_t *c = lv_event_get_user_data(e);
-    int i = lv_event_get_code(e) == LV_EVENT_RELEASED ? ui_taps_held(c->light) : c->light;
-    if (i < 0 || i >= g_ui.n_lights) {
-        // Its light left the list during the drag: the card has another light's name by now, so the
-        // level dragged goes and that light's own is painted.
-        if (lv_event_get_code(e) == LV_EVENT_RELEASED) refresh();
-        return;
-    }
     int v = (int)lv_slider_get_value(c->slider);
     if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
+        if (c->light < 0 || c->light >= g_ui.n_lights) return;
         // Dragging previews the level as if lit.
         lpal_t p = lpal(true);
         slider_text_set(c, v, true);
@@ -330,24 +325,29 @@ static void slider_cb(lv_event_t *e)
         lv_obj_set_style_bg_color(c->slider, UI_HEX(p.grip), LV_PART_KNOB);
         return;
     }
-    request(i, TAP_BRI, 1, v);  // released: ask for that level (it also turns the light on)
+    const ui_light_t *l = ui_taps_held();
+    // Its light left the list during the drag: the card has another light's name by now, so the
+    // level dragged goes and that light's own is painted.
+    if (!l) refresh();
+    else request(l, TAP_BRI, 1, v);  // released: ask for that level (it also turns the light on)
 }
 
 // The On / Off buttons (user data: the card; the button's own flag says which).
 static void set_cb(lv_event_t *e)
 {
     card_t *c = lv_event_get_user_data(e);
-    int i = ui_taps_held(c->light);
-    if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
+    const ui_light_t *l = ui_taps_held();
+    if (was_swipe() || !l) return;
     int on = lv_event_get_current_target(e) == c->set[1];
-    request(i, TAP_SET, on, 0);
+    request(l, TAP_SET, on, 0);
 }
 
 static void scene_cb(lv_event_t *e)
 {
-    int i = ui_taps_held(((scene_t *)lv_event_get_user_data(e))->light);
-    if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
-    request(i, TAP_RUN, -1, 0);
+    (void)e;
+    const ui_light_t *l = ui_taps_held();
+    if (was_swipe() || !l) return;
+    request(l, TAP_RUN, -1, 0);
 }
 
 // ---- colour sheet ---------------------------------------------------------------------------
@@ -419,11 +419,11 @@ static void pick_cb(lv_event_t *e)
     const ui_light_t *l = &g_ui.lights[i];
     if (strcmp(l->id, s_sheet_id) != 0 || !look_ok(l)) return;
     if (k < PICK_WHITE) {
-        if (l->can_color) request(i, TAP_RGB, -1, (int32_t)PRESETS[k]);
+        if (l->can_color) request(l, TAP_RGB, -1, (int32_t)PRESETS[k]);
     } else if (k < PICK_SCENE) {
-        if (l->can_color) request(i, TAP_CT, -1, WHITES[k - PICK_WHITE].kelvin);
+        if (l->can_color) request(l, TAP_CT, -1, WHITES[k - PICK_WHITE].kelvin);
     } else if (k - PICK_SCENE < scene_count(l)) {
-        request(i, TAP_SCENE, -1, k - PICK_SCENE);
+        request(l, TAP_SCENE, -1, k - PICK_SCENE);
     }
 }
 
@@ -507,10 +507,10 @@ static void sheet_open(int i)
 
 static void look_cb(lv_event_t *e)
 {
-    card_t *c = lv_event_get_user_data(e);
-    int i = ui_taps_held(c->light);
-    if (was_swipe() || i < 0 || i >= g_ui.n_lights || !look_ok(&g_ui.lights[i])) return;
-    sheet_open(i);
+    (void)e;
+    const ui_light_t *l = ui_taps_held();
+    if (was_swipe() || !l || !look_ok(l)) return;
+    sheet_open((int)(l - g_ui.lights));
 }
 
 // Light i's colour sheet, as if its colour button were tapped (the simulator's `colors:N`).
@@ -672,8 +672,9 @@ static void all_off_cb(lv_event_t *e)
 {
     (void)e;
     for (int i = 0; i < g_ui.n_lights; i++) {
+        const ui_light_t *l = &g_ui.lights[i];
         int verb;
-        if (ui_light_all_off(&g_ui.lights[i], ui_tap(i)->state == TAP_PENDING, &verb)) request(i, verb, 0, 0);
+        if (ui_light_all_off(l, ui_taps_pending(l->id), &verb)) request(l, verb, 0, 0);
     }
 }
 
@@ -895,7 +896,7 @@ static void card_show(card_t *c)
     if (i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
     ui_light_view_t v;
-    ui_light_view(l, ui_tap(i), g_ui.online, &v);
+    ui_light_view(l, ui_tap(l->id), g_ui.online, &v);
     bool lit = v.lit, unknown = v.unknown;
 
     lpal_t p = lpal(lit);
@@ -1020,7 +1021,7 @@ static void scene_show(scene_t *s)
 {
     int i = s->light;
     if (i < 0 || i >= g_ui.n_lights) return;
-    bool sent = ui_tap(i)->state == TAP_SENT;
+    bool sent = ui_tap(g_ui.lights[i].id)->state == TAP_SENT;
     uint32_t bg = TK.fill_tiles ? ui_mix(TK.accent, TK.surface, 22) : TK.surface;
     ui_press_style(s->btn, sent ? ui_mix(TK.ok, TK.surface, 18) : bg, ui_mix(TK.accent, TK.surface, 40));
     ui_icon_color(s->icon, sent ? TK.ok : TK.accent);

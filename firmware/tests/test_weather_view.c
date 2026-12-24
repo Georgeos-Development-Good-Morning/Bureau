@@ -15,9 +15,9 @@ static int checks;
 ui_model_t g_ui;
 uint32_t ui_model_now(void) { return 0; }
 
-static ui_wx_clock_t clk(int ymd, int h, int m, int wday)
+static ui_clock_t clk(int ymd, int h, int m, int wday)
 {
-    return (ui_wx_clock_t){.set = true, .ymd = ymd, .minutes = h * 60 + m, .wday = wday};
+    return (ui_clock_t){.set = true, .ymd = ymd, .minutes = h * 60 + m, .wday = wday};
 }
 
 // Fetched on Saturday 28 November 2026 at 16:30: every third hour from 16:00, seven days.
@@ -67,7 +67,7 @@ static ui_weather_t forecast(void)
 static void test_same_day(void)
 {
     ui_weather_t w = forecast();
-    ui_wx_clock_t c = clk(20261128, 16, 45, 6);
+    ui_clock_t c = clk(20261128, 16, 45, 6);
     ui_wx_view_t v;
     ui_weather_view(&w, &c, false, true, &v);
     STR(v.temp, "4°");
@@ -90,14 +90,14 @@ static void test_same_day(void)
     CHECK(v.hour_first == 0 && v.hour_now == 0 && v.hour_n == 8);
     CHECK(v.day_first == 0 && v.day_n == 7);
     char b[16];
-    ui_wx_hour_label(&v, &w, 0, b, sizeof(b));
+    ui_wx_hour_label(&v, 0, b, sizeof(b));
     STR(b, "Now");
-    ui_wx_hour_label(&v, &w, 1, b, sizeof(b));
+    ui_wx_hour_label(&v, 1, b, sizeof(b));
     STR(b, "19:00");
-    CHECK(ui_wx_day_is_today(&v, &w, 0) && !ui_wx_day_is_today(&v, &w, 1));
-    ui_wx_day_label(&v, &w, 0, b, sizeof(b));
+    CHECK(ui_wx_day_is_today(&v, 0) && !ui_wx_day_is_today(&v, 1));
+    ui_wx_day_label(&v, 0, b, sizeof(b));
     STR(b, "Today");
-    ui_wx_day_label(&v, &w, 1, b, sizeof(b));
+    ui_wx_day_label(&v, 1, b, sizeof(b));
     STR(b, "Sun");
 
     // Morning: the sun event is today's sunrise, then the sunset; 12-hour clock.
@@ -111,7 +111,7 @@ static void test_same_day(void)
     STR(v.d[UI_WXD_SUN].caption, "SUNSET");
     STR(v.d[UI_WXD_SUN].value, "4:13");
     STR(v.d[UI_WXD_SUN].unit, "PM");
-    ui_wx_hour_label(&v, &w, 1, b, sizeof(b));
+    ui_wx_hour_label(&v, 1, b, sizeof(b));
     STR(b, "7 PM");
     // Imperial units.
     ui_weather_view(&w, &c, true, true, &v);
@@ -123,7 +123,7 @@ static void test_after_midnight(void)
 {
     ui_weather_t w = forecast();
     // 00:20 on Sunday 29 November: the forecast still starts yesterday.
-    ui_wx_clock_t c = clk(20261129, 0, 20, 0);
+    ui_clock_t c = clk(20261129, 0, 20, 0);
     ui_wx_view_t v;
     ui_weather_view(&w, &c, false, true, &v);
     STR(v.high, "7°");  // Sunday's, not Saturday's 4°
@@ -137,14 +137,14 @@ static void test_after_midnight(void)
     // The week starts today (Sunday); Saturday is gone.
     CHECK(v.day_first == 1 && v.day_n == 6);
     char b[16];
-    CHECK(!ui_wx_day_is_today(&v, &w, 0) && ui_wx_day_is_today(&v, &w, 1));
-    ui_wx_day_label(&v, &w, 1, b, sizeof(b));
+    CHECK(!ui_wx_day_is_today(&v, 0) && ui_wx_day_is_today(&v, 1));
+    ui_wx_day_label(&v, 1, b, sizeof(b));
     STR(b, "Today");
     // The hours: 22:00 Saturday is the latest not after 00:20 Sunday: "Now", the one before is gone.
     CHECK(v.hour_now == 2 && v.hour_first == 2 && v.hour_n == 6);
-    ui_wx_hour_label(&v, &w, 2, b, sizeof(b));
+    ui_wx_hour_label(&v, 2, b, sizeof(b));
     STR(b, "Now");
-    ui_wx_hour_label(&v, &w, 3, b, sizeof(b));
+    ui_wx_hour_label(&v, 3, b, sizeof(b));
     STR(b, "01:00");
 
     // Two days on: Monday. Its figures, and the sunrise after sunset is Tuesday's.
@@ -174,14 +174,14 @@ static void test_after_midnight(void)
 static void test_no_clock(void)
 {
     ui_weather_t w = forecast();
-    ui_wx_clock_t c = {0};
+    ui_clock_t c = {0};
     ui_wx_view_t v;
     ui_weather_view(&w, &c, false, true, &v);
     STR(v.high, "4°");
     CHECK(v.hour_now == 0 && v.hour_first == 0 && v.hour_n == 8 && v.day_first == 0 && v.day_n == 7);
     char b[16];
-    CHECK(ui_wx_day_is_today(&v, &w, 0) && !ui_wx_day_is_today(&v, &w, 3));
-    ui_wx_day_label(&v, &w, 0, b, sizeof(b));
+    CHECK(ui_wx_day_is_today(&v, 0) && !ui_wx_day_is_today(&v, 3));
+    ui_wx_day_label(&v, 0, b, sizeof(b));
     STR(b, "Today");
     // The sun event as of when the reading was taken (16:30: after sunset).
     STR(v.d[UI_WXD_SUN].caption, "SUNRISE");
@@ -216,7 +216,7 @@ static void test_unknown(void)
     w.rain_mm = -1;
     w.rain_pct = -1;
     w.sunrise = w.sunset = w.sunrise_next = w.updated = -1;
-    ui_wx_clock_t c = clk(20261128, 9, 0, 6);
+    ui_clock_t c = clk(20261128, 9, 0, 6);
     ui_wx_view_t v;
     ui_weather_view(&w, &c, false, true, &v);
     STR(v.temp, "-13°");
@@ -242,14 +242,14 @@ static void test_unknown(void)
     // The clock helper.
     struct tm tm;
     memset(&tm, 0, sizeof(tm));
-    CHECK(!ui_wx_clock(&tm).set);
+    CHECK(!ui_clock_of(&tm).set);
     tm.tm_year = 2026 - 1900;
     tm.tm_mon = 10;
     tm.tm_mday = 28;
     tm.tm_hour = 16;
     tm.tm_min = 30;
     tm.tm_wday = 6;
-    c = ui_wx_clock(&tm);
+    c = ui_clock_of(&tm);
     CHECK(c.set && c.ymd == 20261128 && c.minutes == 990 && c.wday == 6);
 }
 

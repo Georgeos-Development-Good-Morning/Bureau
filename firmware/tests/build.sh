@@ -76,19 +76,19 @@ gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c 
     build/cJSON/cJSON.c -lm -o build/test_weather
 # What the computer's messages do to the model, sent the way the board gets them
 # (main/hub_messages.c, ui_model.c: no LVGL; sdkconfig from the sim).
-gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_computer_view.c ../main/ui_text.c ../main/ui_taps.c ../main/ui_actions.c ../main/hub_messages.c \
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_computer_view.c ../main/ui_text.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c ../main/hub_messages.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_model
 # The action ledger: every action but a light's, from the send to its answer or timeout
 # (main/ui_actions.c, answered through ui_model.c: no LVGL; the clock and the send are the test's).
-gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_text.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/hub_proto.c \
+gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_text.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_actions
 # The words and numbers on the screen and the agents' attention rules (main/ui_text.c, ui_agents.c:
 # no LVGL; the model's clock is the test's).
-gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_summary.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_actions.c \
+gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_summary.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_agents
 # The one summary per app: lights, websites, the agents tile (main/ui_summary.c: no LVGL).
-gcc $FLAGS -I../sim/stub test_summary.c ../main/ui_summary.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_actions.c \
+gcc $FLAGS -I../sim/stub test_summary.c ../main/ui_summary.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_summary
 build/test_summary
 # The weather view: today's entry, "Now", the sun, the texts (main/ui_weather_view.c: no LVGL).
@@ -105,6 +105,9 @@ build/test_computer_view
 # When a press on a button that came up by itself counts (main/ui_press.c).
 gcc $FLAGS test_press.c ../main/ui_press.c -o build/test_press
 build/test_alert
+# What a finger went down on, by its id (main/ui_held.c).
+gcc $FLAGS test_held.c ../main/ui_held.c -o build/test_held
+build/test_held
 # The top layer: its order, who closes whom, what may come by itself (main/ui_layers.c: no LVGL).
 gcc $FLAGS test_layers.c ../main/ui_layers.c -o build/test_layers
 build/test_press
@@ -130,9 +133,9 @@ gcc $FLAGS test_sockets.c ../main/hub_sockets.c -o build/test_sockets
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
-    ../main/hub_proto.c ../main/ui_text.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_actions.c ../main/pair_book.c ../main/pending_save.c build/cJSON/cJSON.c -lm -o build/test_session
+    ../main/hub_proto.c ../main/ui_text.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c ../main/pair_book.c ../main/pending_save.c build/cJSON/cJSON.c -lm -o build/test_session
 # Every example message in protocol/fixtures through the board's message path (hub_messages.c).
-gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_text.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_actions.c ../main/hub_messages.c ../main/hub_proto.c \
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_text.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c ../main/hub_messages.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_fixtures
 # The board's TLS key and self-signed certificate (main/tls_identity.c), read back with mbedTLS.
 gcc $FLAGS $MBEDTLS_INC -DTLS_IDENTITY_HOST_TEST test_tls_identity.c ../main/tls_identity.c $MBEDTLS_LIB \

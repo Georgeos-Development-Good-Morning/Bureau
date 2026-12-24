@@ -15,14 +15,6 @@
 #include "ui_model.h"
 #include "ui_text.h"
 
-// The clock: the local date as yyyymmdd, minutes after midnight, weekday. !set: no clock yet.
-typedef struct {
-    bool set;
-    int ymd, minutes, wday;
-} ui_wx_clock_t;
-ui_wx_clock_t ui_wx_clock(const struct tm *tm);
-ui_wx_clock_t ui_wx_clock_now(void);
-
 // The six details of the Weather page, in the order they are shown.
 enum { UI_WXD_FEELS, UI_WXD_HUMIDITY, UI_WXD_WIND, UI_WXD_RAIN, UI_WXD_UV, UI_WXD_SUN, UI_WXD_COUNT };
 enum { UI_WX_TONE_PLAIN, UI_WX_TONE_WARN, UI_WX_TONE_HOT };
@@ -53,17 +45,18 @@ typedef struct {
     int day_first, day_n;
     // For the labels.
     bool h24;
-    ui_wx_clock_t clock;
+    ui_clock_t clock;
+    const ui_weather_t *w;  // the forecast this was made from; it must outlive the view
 } ui_wx_view_t;
 
 // `imperial`: Fahrenheit and miles (the temperatures also follow ui_degrees); `h24`: 24-hour clock.
-void ui_weather_view(const ui_weather_t *w, const ui_wx_clock_t *clock, bool imperial, bool h24, ui_wx_view_t *v);
+void ui_weather_view(const ui_weather_t *w, const ui_clock_t *clock, bool imperial, bool h24, ui_wx_view_t *v);
 // The same for the model now: its forecast, the board's clock and Settings' units.
 void ui_weather_view_now(const ui_model_t *m, ui_wx_view_t *v);
 
 // "Now", "13:00" / "1 PM" for hourly entry i; whether daily entry i is today; its label ("Today", "Sun").
-void ui_wx_hour_label(const ui_wx_view_t *v, const ui_weather_t *w, int i, char *buf, int n);
-bool ui_wx_day_is_today(const ui_wx_view_t *v, const ui_weather_t *w, int i);
-void ui_wx_day_label(const ui_wx_view_t *v, const ui_weather_t *w, int i, char *buf, int n);
+void ui_wx_hour_label(const ui_wx_view_t *v, int i, char *buf, int n);
+bool ui_wx_day_is_today(const ui_wx_view_t *v, int i);
+void ui_wx_day_label(const ui_wx_view_t *v, int i, char *buf, int n);
 // "7:10" or "07:10", and "AM" / "PM" in *ampm (NULL in 24 h), for minutes after midnight.
 void ui_wx_time_text(int minutes, bool h24, char *buf, int n, const char **ampm);
