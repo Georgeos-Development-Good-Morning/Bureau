@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use bureau_core::board_info;
+use bureau_core::board_info::BoardReport;
 use bureau_core::config::Config;
 use bureau_core::link::{BoardLink, Who};
 use bureau_core::ota::{
@@ -310,14 +310,10 @@ pub async fn check_update(
     let settings = Settings::from_config(cfg);
     let (version, source) = match board_version {
         Some(v) => (Some(v.to_string()), "given"),
-        None => {
-            let diag = board_info::read(&board_info::diag_path(dir));
-            let fw = diag.and_then(|d| {
-                d.get("firmware")
-                    .and_then(|f| f.as_str().map(str::to_string))
-            });
-            (fw, "its last report to the companion")
-        }
+        None => (
+            BoardReport::last(dir).and_then(|r| r.firmware()),
+            "its last report to the companion",
+        ),
     };
     let out = updates::find(get, &settings.repo, github_token, version.as_deref()).await;
     let (lines, code) = updates::report(&settings.repo, version.as_deref(), source, &out);
@@ -331,6 +327,7 @@ pub async fn check_update(
 mod tests {
     use super::*;
     use crate::console::Script;
+    use bureau_core::board_info;
     use bureau_core::credentials::Credentials;
     use bureau_core::secrets::Token;
     use bureau_core::testing::{FakeReleases, HttpRequest, dual_board, fixture_cert};

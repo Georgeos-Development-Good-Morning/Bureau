@@ -100,7 +100,7 @@ impl Assembly {
     pub fn with(stats: Option<StatsFeed>, cfg: &Config, outside: &Outside) -> Self {
         let dir = outside.dir;
         let signal = CoverSignal::from_saved(
-            bureau_core::board_info::read(&bureau_core::board_info::diag_path(dir)).as_ref(),
+            bureau_core::board_info::BoardReport::last(dir).as_ref(),
             bureau_core::board_info::unix_now(),
         );
         let lights = LightsIntegration::open(cfg, outside);

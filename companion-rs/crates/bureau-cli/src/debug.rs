@@ -206,12 +206,7 @@ fn finite(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_f64).filter(|f| f.is_finite())
 }
 
-fn kib(v: Option<&Value>) -> String {
-    finite(v).map_or_else(
-        || DASH.into(),
-        |b| format!("{} KiB", grouped(&format!("{:.1}", b / 1024.0))),
-    )
-}
+use bureau_core::board_info::kib;
 
 fn ms(v: Option<&Value>) -> String {
     finite(v).map_or_else(|| DASH.into(), |us| format!("{:.1} ms", us / 1000.0))

@@ -29,10 +29,10 @@ pub fn doctor(dir: &Path, cfg: &Config) -> Vec<String> {
     let on = |name: &str| reports.iter().any(|r| r.name == name && r.is_on());
     let (companion, lock_held) = companion_line(dir);
     let now = bureau_core::board_info::unix_now();
-    let (board, diag) = crate::doctor_warnings::board_lines(dir, now);
+    let (board, report) = crate::doctor_warnings::board_lines(dir, now);
     let warnings = crate::doctor_warnings::warnings(
         cfg,
-        diag.as_ref(),
+        report.as_ref(),
         lock_held,
         &crate::doctor_warnings::System,
         now,

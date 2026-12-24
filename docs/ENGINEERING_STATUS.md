@@ -32,6 +32,11 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   everywhere (pairing included). Fixed by it: an update's looks said the OS as Rust names it
   (`windows`) instead of `os_name()`. `ota::board_firmware` (no caller left) is gone, and the mock
   board's update test takes the grant by the rule `bureau update` follows (`Asked::grant`).
+- **The board's last report is typed** (`board_info::BoardReport`): read from `board-diag.json`
+  and asked by name (firmware, age, a fresh signal, "30 s ago"), by `doctor`, the Status page,
+  the cover, `board-info` and `check-update`. Fixed by it: `doctor` warned of a weak signal from a
+  report hours old (a report older than `STALE_S` now says nothing of the signal), and it wrote
+  ages its own way; `debug` kept its own `kib`.
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 

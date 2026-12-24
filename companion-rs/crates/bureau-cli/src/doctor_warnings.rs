@@ -12,12 +12,11 @@
 use std::net::IpAddr;
 use std::path::Path;
 
-use bureau_core::board_info;
+use bureau_core::board_info::BoardReport;
 use bureau_core::command;
 use bureau_core::config::Config;
 use bureau_core::text::printable;
 use bureau_providers::sysinfo::{Interface, Process};
-use serde_json::{Map, Value};
 
 /// A Wi-Fi signal weaker than this (dBm) is a warning.
 pub const WEAK_DBM: i64 = -67;
@@ -106,31 +105,17 @@ pub fn two_companions(
     ))
 }
 
-/// How long ago, as "5 min", "2 h", "3 d".
-fn ago(secs: i64) -> String {
-    match secs.max(0) {
-        s if s < 90 => format!("{s} s"),
-        s if s < 90 * 60 => format!("{} min", s / 60),
-        s if s < 48 * 3600 => format!("{} h", s / 3600),
-        s => format!("{} d", s / 86400),
-    }
-}
-
-/// A weak signal in the board's last saved report (`board-diag.json`).
-pub fn weak_signal(diag: &Map<String, Value>, now: f64) -> Option<String> {
-    let rssi = diag.get("rssi").and_then(Value::as_i64)?;
+/// A weak signal in the board's last saved report (`board-diag.json`), if it is fresh: an old
+/// report says nothing of the signal now.
+pub fn weak_signal(report: &BoardReport, now: f64) -> Option<String> {
+    let rssi = report.signal_dbm(now)?;
     if rssi >= WEAK_DBM {
         return None;
     }
-    let when = diag
-        .get("received_at")
-        .and_then(Value::as_f64)
-        .map_or_else(String::new, |at| {
-            format!(", reported {} ago", ago((now - at) as i64))
-        });
     Some(format!(
-        "Board       warning: Wi-Fi signal is {rssi} dBm{when}, weaker than {WEAK_DBM} dBm: expect dropouts and \
-         a slow connection; move the board or the router closer, or add an access point."
+        "Board       warning: Wi-Fi signal is {rssi} dBm, reported {}, weaker than {WEAK_DBM} dBm: expect \
+         dropouts and a slow connection; move the board or the router closer, or add an access point.",
+        report.ago(now)
     ))
 }
 
@@ -160,7 +145,7 @@ pub fn vpn_multicast(cfg: &Config, adapter: Option<&Interface>) -> Option<String
 /// companion lock. `diag`: the board's last saved report, if any.
 pub fn warnings(
     cfg: &Config,
-    diag: Option<&Map<String, Value>>,
+    report: Option<&BoardReport>,
     lock_held: bool,
     host: &dyn Host,
     now: f64,
@@ -168,7 +153,7 @@ pub fn warnings(
     let procs = host.processes();
     [
         two_companions(lock_held, procs.as_deref(), host.own_pid()),
-        diag.and_then(|d| weak_signal(d, now)),
+        report.and_then(|r| weak_signal(r, now)),
         vpn_multicast(cfg, host.multicast_interface().as_ref()),
     ]
     .into_iter()
@@ -176,10 +161,10 @@ pub fn warnings(
     .collect()
 }
 
-/// The board's last saved report as doctor shows it (the first three lines of `board-info`),
-/// and the report itself for the warnings.
-pub fn board_lines(dir: &Path, now: f64) -> (Vec<String>, Option<Map<String, Value>>) {
-    let Some(diag) = board_info::read(&board_info::diag_path(dir)) else {
+/// The board's last saved report as doctor shows it (`BoardReport::summary`), and the report
+/// itself for the warnings.
+pub fn board_lines(dir: &Path, now: f64) -> (Vec<String>, Option<BoardReport>) {
+    let Some(report) = BoardReport::last(dir) else {
         return (
             vec![format!(
                 "Board       no report yet (the companion saves one each minute while connected; see `{}`)",
@@ -192,19 +177,15 @@ pub fn board_lines(dir: &Path, now: f64) -> (Vec<String>, Option<Map<String, Val
         "Board       last report (`{}` for details):",
         command::run("board-info")
     )];
-    lines.extend(
-        board_info::describe(&diag, now)
-            .into_iter()
-            .take(3)
-            .map(|l| format!("  {l}")),
-    );
-    (lines, Some(diag))
+    lines.extend(report.summary(now).into_iter().map(|l| format!("  {l}")));
+    (lines, Some(report))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use bureau_core::board_info;
+    use serde_json::{Value, json};
 
     fn proc(pid: u32, name: &str) -> Process {
         Process {
@@ -222,8 +203,8 @@ mod tests {
         }
     }
 
-    fn diag(v: Value) -> Map<String, Value> {
-        v.as_object().unwrap().clone()
+    fn diag(v: Value) -> BoardReport {
+        BoardReport::of(v.as_object().unwrap().clone())
     }
 
     fn cfg(text: &str) -> Config {
@@ -294,37 +275,26 @@ mod tests {
     }
 
     #[test]
-    fn a_weak_signal_is_a_warning_with_its_age_and_a_good_one_is_not() {
-        let weak = diag(json!({"rssi": -72, "received_at": 1000}));
-        let w = weak_signal(&weak, 1000.0 + 7200.0).unwrap();
+    fn a_fresh_weak_signal_is_a_warning_and_a_good_or_stale_one_is_not() {
+        let at = |rssi: Value| diag(json!({"rssi": rssi, "received_at": 1000}));
+        let w = weak_signal(&at(json!(-72)), 1030.0).unwrap();
         assert!(
-            w.contains("-72 dBm") && w.contains("reported 2 h ago") && w.contains("-67"),
+            w.contains("-72 dBm") && w.contains("reported 30 s ago") && w.contains("-67"),
             "{w}"
         );
         assert!(
-            weak_signal(&diag(json!({"rssi": -72})), 0.0)
-                .unwrap()
-                .contains("-72 dBm")
-        );
-        assert!(
-            weak_signal(&diag(json!({"rssi": -67})), 0.0).is_none(),
+            weak_signal(&at(json!(-67)), 1030.0).is_none(),
             "the limit itself is fine"
         );
-        assert!(weak_signal(&diag(json!({"rssi": -50})), 0.0).is_none());
+        assert!(weak_signal(&at(json!(-50)), 1030.0).is_none());
+        assert!(weak_signal(&at(json!("weak")), 1030.0).is_none());
         assert!(
-            weak_signal(&diag(json!({"firmware": "1"})), 0.0).is_none(),
+            weak_signal(&diag(json!({"firmware": "1", "received_at": 1000})), 1030.0).is_none(),
             "no signal reported"
         );
-        assert!(weak_signal(&diag(json!({"rssi": "weak"})), 0.0).is_none());
-    }
-
-    #[test]
-    fn ages_read_in_the_unit_that_fits() {
-        assert_eq!(ago(30), "30 s");
-        assert_eq!(ago(600), "10 min");
-        assert_eq!(ago(7200), "2 h");
-        assert_eq!(ago(3 * 86400), "3 d");
-        assert_eq!(ago(-5), "0 s");
+        // A report from hours ago, or with no time, says nothing of the signal now.
+        assert!(weak_signal(&at(json!(-72)), 1000.0 + 7200.0).is_none());
+        assert!(weak_signal(&diag(json!({"rssi": -72})), 0.0).is_none());
     }
 
     #[test]
@@ -400,7 +370,7 @@ mod tests {
             procs: Some(vec![proc(10, "Bureau.exe")]),
             nic: None,
         };
-        let good = diag(json!({"rssi": -50}));
+        let good = diag(json!({"rssi": -50, "received_at": 0}));
         assert!(warnings(&cfg(BY_DEVICE), Some(&good), true, &calm, 0.0).is_empty());
         assert!(warnings(&cfg(""), None, false, &calm, 0.0).is_empty());
     }
@@ -424,6 +394,6 @@ mod tests {
             lines[1].contains("30 s ago") && lines[2].contains("0.3.17"),
             "{lines:?}"
         );
-        assert_eq!(d.unwrap()["rssi"], -61);
+        assert_eq!(d.unwrap().signal_dbm(1030.0), Some(-61));
     }
 }

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::board_info;
+use crate::board_info::BoardReport;
 use crate::standing::{Standing, feed_label};
 use crate::telemetry::Snapshot;
 use crate::text::printable;
@@ -129,32 +129,20 @@ pub struct StatusInput<'a> {
 }
 
 pub fn status(i: StatusInput<'_>) -> StatusView {
-    let diag = board_info::read(&board_info::diag_path(i.dir));
-    let firmware = diag
-        .as_ref()
-        .and_then(|d| d.get("firmware"))
-        .and_then(serde_json::Value::as_str)
-        .map(|f| printable(f, 32))
-        .filter(|f| !f.is_empty());
-    let age = diag
-        .as_ref()
-        .and_then(|d| d.get("received_at"))
-        .and_then(serde_json::Value::as_f64)
-        .filter(|r| r.is_finite())
-        .map(|r| (i.now - r).max(0.0) as u64);
+    let report = BoardReport::last(i.dir);
+    let firmware = report.as_ref().and_then(BoardReport::firmware);
+    let age = report.as_ref().and_then(|r| r.age(i.now));
     // A paused, blocked or stopped companion sends nothing: what the feeds last read is history.
     let live = if i.state == RunState::Running {
         i.live
     } else {
         Snapshot::default()
     };
-    let signal = diag
+    // While connected, and from a fresh report: an old one says nothing of the signal now.
+    let signal = report
         .as_ref()
-        .and_then(|d| d.get("rssi"))
-        .and_then(serde_json::Value::as_i64)
-        .filter(|_| {
-            live.connected_for_s.is_some() && age.is_some_and(|a| a <= board_info::STALE_S as u64)
-        });
+        .and_then(|r| r.signal_dbm(i.now))
+        .filter(|_| live.connected_for_s.is_some());
     let firmware = firmware.or_else(|| live.firmware.clone());
     StatusView {
         version: printable(i.version, 32),
@@ -242,6 +230,7 @@ pub const REPLY_TYPES: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board_info;
     use crate::keyring::{Keyring, MemoryStore};
     use crate::settings::{self, Redacted, SettingsView};
 
