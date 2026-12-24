@@ -228,24 +228,23 @@ mod tests {
         fn tap(
             &self,
             _c: &bureau_core::lights::LightConfig,
-            _r: &bureau_core::lights::Request,
+            r: &bureau_core::lights::Request,
         ) -> Result<(), ActionError> {
+            if let Some(bureau_core::lights::Tap::Rgb(r, g, b)) = r.tap {
+                self.0.lock().unwrap().push((r, g, b));
+            }
             Ok(())
         }
-        fn colour_state(
+        fn restorable(
             &self,
             _c: &bureau_core::lights::LightConfig,
             _now: std::time::Instant,
-        ) -> Option<crate::lights::Restore> {
-            Some(crate::lights::Restore {
+        ) -> Option<crate::govee::Status> {
+            Some(crate::govee::Status {
                 on: true,
-                hue: crate::govee::Hue::Color(9, 9, 9),
+                brightness: 100,
+                hue: Some(crate::govee::Hue::Color(9, 9, 9)),
             })
-        }
-        fn show(&self, _c: &bureau_core::lights::LightConfig, hue: crate::govee::Hue) {
-            if let crate::govee::Hue::Color(r, g, b) = hue {
-                self.0.lock().unwrap().push((r, g, b));
-            }
         }
     }
 

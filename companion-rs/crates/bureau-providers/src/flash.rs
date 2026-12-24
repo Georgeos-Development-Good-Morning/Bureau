@@ -129,11 +129,11 @@ impl FlashLights {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::govee::Hue;
+    use crate::govee::{Hue, Status};
     use crate::light_reading::Description;
-    use crate::lights::{LightKind, Restore};
+    use crate::lights::LightKind;
     use bureau_core::actions::ActionError;
-    use bureau_core::lights::{LightConfig, Request};
+    use bureau_core::lights::{LightConfig, Request, Tap};
 
     /// Knows every light's colour; remembers the colours it was told to show.
     #[derive(Default)]
@@ -145,19 +145,18 @@ mod tests {
         fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
             Description::default()
         }
-        fn tap(&self, _c: &LightConfig, _r: &Request) -> Result<(), ActionError> {
-            Ok(())
-        }
-        fn colour_state(&self, _c: &LightConfig, _now: Instant) -> Option<Restore> {
-            Some(Restore {
-                on: true,
-                hue: Hue::Color(9, 9, 9),
-            })
-        }
-        fn show(&self, _c: &LightConfig, hue: Hue) {
-            if let Hue::Color(r, g, b) = hue {
+        fn tap(&self, _c: &LightConfig, r: &Request) -> Result<(), ActionError> {
+            if let Some(Tap::Rgb(r, g, b)) = r.tap {
                 self.0.lock().unwrap().push((r, g, b));
             }
+            Ok(())
+        }
+        fn restorable(&self, _c: &LightConfig, _now: Instant) -> Option<Status> {
+            Some(Status {
+                on: true,
+                brightness: 100,
+                hue: Some(Hue::Color(9, 9, 9)),
+            })
         }
     }
 
@@ -203,7 +202,7 @@ mod tests {
         let (f, kind) = flash();
         f.alert(&need());
         settle(&f);
-        assert_eq!(*kind.0.lock().unwrap(), [ALERT_RGB, (9, 9, 9), (9, 9, 9)]);
+        assert_eq!(*kind.0.lock().unwrap(), [ALERT_RGB, (9, 9, 9)]);
     }
 
     #[test]
@@ -215,7 +214,7 @@ mod tests {
         settle(&f);
         assert_eq!(
             kind.0.lock().unwrap().len(),
-            3,
+            2,
             "the second one was held back"
         );
     }
@@ -232,7 +231,7 @@ mod tests {
         assert_eq!(kind.0.lock().unwrap()[0], USAGE_RGB);
         f.alert(&Alerts::default());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3, "once");
+        assert_eq!(kind.0.lock().unwrap().len(), 2, "once");
     }
 
     #[test]
@@ -240,21 +239,21 @@ mod tests {
         let (f, kind) = flash();
         f.alert(&usage());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3);
+        assert_eq!(kind.0.lock().unwrap().len(), 2);
         f.alert(&usage()); // another one right away: held back, not dropped
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3, "no second flash");
+        assert_eq!(kind.0.lock().unwrap().len(), 2, "no second flash");
         assert!(f.pending.lock().unwrap().usage, "still waiting");
         // and an agent alert is held back by the usage one as well
         f.alert(&need());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3);
+        assert_eq!(kind.0.lock().unwrap().len(), 2);
         // the gap over: it goes
         f.pending.lock().unwrap().last = Some(Instant::now() - ALERT_GAP);
         f.alert(&Alerts::default());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 6);
-        assert_eq!(kind.0.lock().unwrap()[3], USAGE_RGB);
+        assert_eq!(kind.0.lock().unwrap().len(), 4);
+        assert_eq!(kind.0.lock().unwrap()[2], USAGE_RGB);
     }
 
     #[test]

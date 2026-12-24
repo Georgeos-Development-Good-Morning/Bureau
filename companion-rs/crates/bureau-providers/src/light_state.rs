@@ -13,6 +13,9 @@
 //!   not known to be on is preceded by "on" (`plan`).
 //! - **One tap at a time** per light is the kind's to keep (`Turns`): two taps that both start
 //!   from "off" would both send "on".
+//! - **A flash borrows a light** (`Borrow`): the state it had is noted, the flash's colour is an
+//!   ordinary tap, and `put_back` gives the taps that make it what it was, unless the person
+//!   tapped it meanwhile: what they asked for stands.
 
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -103,6 +106,66 @@ pub fn plan(believed: Option<Status>, tap: Option<Tap>) -> Option<Plan> {
         scene,
         becomes,
     })
+}
+
+/// What the person asked of a light while a flash had it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    Nothing,
+    /// On, or a brightness: it gets its own colour back and stays on.
+    WantedOn,
+    /// Off: it gets its own colour back, or it would come on in the alert's, and is off again.
+    WantedOff,
+    /// A toggle (its outcome is the light's to know), a colour or a scene: hands off.
+    Theirs,
+}
+
+/// A light a flash has borrowed: what it was before (on or off, and a colour or a white), and
+/// what the person asked of it since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Borrow {
+    on: bool,
+    hue: Hue,
+    since: Since,
+}
+
+impl Borrow {
+    /// None: a light showing no one colour (a scene, or never heard) can't be put back.
+    pub fn of(before: Status) -> Option<Self> {
+        Some(Self {
+            on: before.on,
+            hue: before.hue?,
+            since: Since::Nothing,
+        })
+    }
+
+    /// The person tapped the light (`None`: a scene) while the flash had it.
+    pub fn tapped(&mut self, tap: Option<Tap>) {
+        self.since = match tap {
+            Some(Tap::On | Tap::Bri(_)) if self.since != Since::Theirs => Since::WantedOn,
+            Some(Tap::Off) if self.since != Since::Theirs => Since::WantedOff,
+            _ => Since::Theirs,
+        };
+    }
+
+    /// The taps that give the light back: its own colour or white, then off if it is to be off
+    /// (brightness was never touched). None at all when the person took it over.
+    pub fn put_back(&self) -> Vec<Tap> {
+        let off = match self.since {
+            Since::Theirs => return Vec::new(),
+            Since::WantedOn => false,
+            Since::WantedOff => true,
+            Since::Nothing => !self.on,
+        };
+        let mut taps = vec![match self.hue {
+            Hue::Color(r, g, b) => Tap::Rgb(r, g, b),
+            Hue::Kelvin(k) => Tap::Kelvin(k),
+        }];
+        if off {
+            taps.push(Tap::Off);
+        }
+        taps
+    }
 }
 
 /// One light: what was heard of it and what was asked since. `S` is what a kind knows of a light
@@ -389,6 +452,45 @@ mod tests {
         assert_eq!(
             old.restorable(now + Duration::from_secs(60), |_| false),
             None
+        );
+    }
+
+    /// What the person taps while a flash has the light decides what is put back.
+    #[test]
+    fn a_borrowed_light_is_put_back_unless_the_person_took_it_over() {
+        let rgb = Tap::Rgb(0, 0, 255);
+        let bri = Tap::Bri(20);
+        for (was_on, taps, back) in [
+            (true, &[][..], &[rgb][..]),
+            (false, &[], &[rgb, Tap::Off]),
+            (true, &[Some(Tap::Off)], &[rgb, Tap::Off]),
+            (true, &[Some(Tap::Off), Some(Tap::On)], &[rgb]),
+            (true, &[Some(Tap::Rgb(0, 255, 0)), Some(Tap::Off)], &[]),
+            (true, &[Some(Tap::Toggle)], &[]),
+            (true, &[Some(Tap::Kelvin(2700))], &[]),
+            (true, &[None], &[]),
+            (true, &[Some(bri)], &[rgb]),
+            (false, &[Some(Tap::On)], &[rgb]),
+            (false, &[Some(bri)], &[rgb]),
+        ] {
+            let mut b = Borrow::of(if was_on { ON } else { OFF }).unwrap();
+            for t in taps {
+                b.tapped(*t);
+            }
+            assert_eq!(b.put_back(), back, "was on {was_on}, then {taps:?}");
+        }
+        let white = Status {
+            hue: Some(Hue::Kelvin(2700)),
+            ..OFF
+        };
+        assert_eq!(
+            Borrow::of(white).unwrap().put_back(),
+            [Tap::Kelvin(2700), Tap::Off]
+        );
+        assert_eq!(
+            Borrow::of(Status { hue: None, ..ON }),
+            None,
+            "a scene can't be put back"
         );
     }
 

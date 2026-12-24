@@ -176,7 +176,7 @@ What became of a firmware update, decided in one place from what the board says 
 _Avoid_: update result, rollback check
 
 **Known light state**:
-What the companion believes of one light (`bureau-providers/src/light_state.rs`), shared by the Govee LAN and Bluetooth kinds: what was asked, what was heard, which is newer, what a tap sends (a colour, white, brightness or scene wakes a light that is not known on) and what a flash puts back. What was only asked is never reported to the board as confirmed.
+What the companion believes of one light (`bureau-providers/src/light_state.rs`), shared by the Govee LAN and Bluetooth kinds: what was asked, what was heard, which is newer, what a tap sends (a colour, white, brightness or scene wakes a light that is not known on) and what a flash puts back (`Borrow`: a flash is ordinary taps, and what the person taps meanwhile stands). What was only asked is never reported to the board as confirmed.
 _Avoid_: light status, cache
 
 **Microphones**:

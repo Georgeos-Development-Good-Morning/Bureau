@@ -4,6 +4,23 @@ Last updated 2026-12-24. Nothing below has been run on a physical board unless i
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
+## Architecture review 7, companion half (2026-12-24, branch `refactor/pass7-companion`)
+
+The companion's tests, fmt and clippy; nothing here has met the board.
+
+- **Claude's alerts flash the lights with no board signed in.** `Tracker::poll` hands back its
+  `Alerts` (each once) and the integration's upkeep gives them to the flash; before, only the feed's
+  `after` took them, so with no board a permission request went stale unflashed and the usage
+  alert was marked done without a flash. `AlertSink` and the public `take_*` functions are gone.
+- **Bluetooth lights flash.** A flash is ordinary taps now, for every kind: `LightKind::restorable`
+  says what a light is to be put back to, `light_state::Borrow` decides the put-back taps (and
+  what a tap meanwhile changes), and the LAN kind says its put-back twice, `RESEND_GAP` apart,
+  unless the light was tapped in between. The lights are flashed and put back in parallel, so a
+  Bluetooth write (seconds) holds up no other light. `Restore`, `colour_state`/`switch`/`show`
+  and `Shared::asked` are gone. Board check owed: a Bluetooth light in `flash_lights` turns
+  orange for a permission request and comes back to its colour (and off, if it was off), and a
+  LAN light at the same time is not held up by it.
+
 ## Fixes from the review of `main...dev` (2026-12-24)
 
 Host tests, the simulator (no render changed), an ESP-IDF build and the companion's tests; nothing here has met

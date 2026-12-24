@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::board_slots;
-use bureau_core::lights::{LightConfig, Request};
+use bureau_core::lights::{LightConfig, Request, Tap};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Value, json};
@@ -38,8 +38,8 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::govee_cloud::{Scene, SceneCloud, pick_scenes};
 use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
-use crate::light_state::{Cmd, Light, Turns, UNHEARD, plan};
-use crate::lights::{LightKind, Restore};
+use crate::light_state::{Cmd, Light, Turns, plan};
+use crate::lights::{LightKind, tap_request};
 
 pub const GOVEE_SCAN: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 4001);
@@ -347,6 +347,9 @@ struct State {
     polling: bool,
 }
 
+/// A flash's put-back is sent again this much later: a UDP command is not acknowledged.
+pub const RESEND_GAP: Duration = Duration::from_secs(1);
+
 /// A light's address moves at most this often: a forged scan answer can't make it flap.
 const MOVE_GAP: Duration = Duration::from_secs(10);
 
@@ -477,13 +480,9 @@ impl Shared {
         Some(!std::mem::replace(&mut st.polling, true))
     }
 
-    /// Notes what was just asked of a light (it is not an answer: `Light::asked`).
-    fn asked(&self, id: &str, change: impl FnOnce(&mut Status)) {
-        let mut st = self.lock();
-        let light = st.known.entry(id.to_owned()).or_default();
-        let mut status = light.believed(Instant::now()).unwrap_or(UNHEARD);
-        change(&mut status);
-        light.asked(status, Instant::now());
+    /// How many taps have been asked of a light (`Light::asks`).
+    fn asks(&self, id: &str) -> u64 {
+        self.lock().known.get(id).map_or(0, Light::asks)
     }
 
     fn ip_of(&self, id: &str) -> Option<IpAddr> {
@@ -1006,39 +1005,59 @@ impl LightKind for GoveeLan {
         Ok(())
     }
 
-    fn colour_state(&self, c: &LightConfig, now: Instant) -> Option<Restore> {
+    fn restorable(&self, c: &LightConfig, now: Instant) -> Option<Status> {
         let st = self.shared.lock();
         if !st.ip.contains_key(&c.id) {
             return None;
         }
         // A tap just before the flash counts: it is what the light is to be put back to.
-        let status = st
-            .known
+        st.known
             .get(&c.id)?
-            .restorable(now, |at| FRESHNESS.is_fresh(at, now))?;
-        Some(Restore {
-            on: status.on,
-            hue: status.hue?,
-        })
+            .restorable(now, |at| FRESHNESS.is_fresh(at, now))
     }
 
-    fn switch(&self, c: &LightConfig, on: bool) {
-        self.shared.send(c, "turn", json!({"value": u8::from(on)}));
-        self.shared.asked(&c.id, |s| s.on = on);
-    }
-
-    fn show(&self, c: &LightConfig, hue: Hue) {
-        self.shared.send(c, "colorwc", colorwc_data(hue));
-        self.shared.asked(&c.id, |s| s.hue = Some(hue));
+    /// The taps, and the same again `RESEND_GAP` later (Govee drops a UDP command now and then),
+    /// unless the light was tapped in between: what the person asked for stands.
+    fn put_back(
+        &self,
+        c: &LightConfig,
+        taps: &[Tap],
+        sleep: &dyn Fn(Duration),
+    ) -> Result<(), ActionError> {
+        let sh = &self.shared;
+        let turn = sh.turns.of(&c.id);
+        let asks = {
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            for tap in taps {
+                self.tap_in_turn(c, &tap_request(*tap))?;
+            }
+            sh.asks(&c.id)
+        };
+        sleep(RESEND_GAP);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        if sh.asks(&c.id) != asks {
+            return Ok(());
+        }
+        for tap in taps {
+            self.tap_in_turn(c, &tap_request(*tap))?;
+        }
+        Ok(())
     }
 
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
-        let failed = ActionError::new("failed");
-        let sh = &self.shared;
         // One tap at a time per light, from what it is believed to be to what is sent: two taps
         // that both started from "off" would both send "on".
-        let turn = sh.turns.of(&c.id);
+        let turn = self.shared.turns.of(&c.id);
         let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.tap_in_turn(c, req)
+    }
+}
+
+impl GoveeLan {
+    /// A tap, by whoever holds the light's turn.
+    fn tap_in_turn(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
+        let failed = ActionError::new("failed");
+        let sh = &self.shared;
         let scene = match (req.tap, req.scene.as_deref()) {
             (Some(_), _) => None,
             (None, Some(wanted)) => {
@@ -1491,6 +1510,92 @@ mod tests {
     }
 
     /// The desk light (device id, address known) and a strip (address only).
+    /// A light on loopback: what it is sent, as "cmd value" lines.
+    fn loopback_light() -> (GoveeLan, LightConfig, UdpSocket) {
+        let light = UdpSocket::bind("127.0.0.1:0").unwrap();
+        light
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let govee = GoveeLan::new(Ports {
+            control: light.local_addr().unwrap().port(),
+            listen: 0,
+            scan: "127.0.0.1:9".parse().unwrap(),
+            poll: Duration::from_secs(60),
+        });
+        let c = LightConfig {
+            id: "desk".into(),
+            kind: "govee".into(),
+            ip: "127.0.0.1".into(),
+            ..LightConfig::default()
+        };
+        govee.adopt(std::slice::from_ref(&c));
+        (govee, c, light)
+    }
+
+    fn sent(light: &UdpSocket) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 512];
+        while let Ok(n) = light.recv(&mut buf) {
+            let v: Value = serde_json::from_slice(&buf[..n]).unwrap();
+            let data = &v["msg"]["data"];
+            let what = match v["msg"]["cmd"].as_str().unwrap() {
+                "colorwc" => format!(
+                    "colorwc {},{},{} {}",
+                    data["color"]["r"],
+                    data["color"]["g"],
+                    data["color"]["b"],
+                    data["colorTemInKelvin"]
+                ),
+                cmd => format!("{cmd} {}", data["value"]),
+            };
+            out.push(what);
+        }
+        out
+    }
+
+    /// A tap, then a flash: the flash's colour and the put-back are taps too, and the put-back
+    /// is said twice (UDP) unless the light is tapped in between.
+    #[test]
+    fn a_tapped_lan_light_flashes_and_is_put_back_twice() {
+        use crate::lights::{ALERT_HOLD, ALERT_RGB, Lights};
+        let (govee, c, light) = loopback_light();
+        let govee = Arc::new(govee);
+        let lights = Lights::new(vec![c.clone()], vec![govee.clone()]);
+        assert!(
+            lights
+                .alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|_| {})
+                .is_empty(),
+            "never heard and never tapped: left alone"
+        );
+        assert_eq!(lights.handle("desk:rgb:0000FF", &|| true), Ok(()));
+        assert_eq!(sent(&light), ["turn 1", "colorwc 0,0,255 0"]);
+        let slept = Mutex::new(Vec::new());
+        let done = lights.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|d| {
+            slept.lock().unwrap().push(d)
+        });
+        assert_eq!(done, ["desk"]);
+        assert_eq!(
+            sent(&light),
+            [
+                "colorwc 255,110,0 0",
+                "colorwc 0,0,255 0",
+                "colorwc 0,0,255 0"
+            ]
+        );
+        assert_eq!(*slept.lock().unwrap(), [ALERT_HOLD, RESEND_GAP]);
+
+        // switched off just after the put-back: it is not said again over the person's tap
+        lights.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|d| {
+            if d == RESEND_GAP {
+                lights.handle("desk:off", &|| true).unwrap();
+            }
+        });
+        assert_eq!(
+            sent(&light),
+            ["colorwc 255,110,0 0", "colorwc 0,0,255 0", "turn 0"]
+        );
+    }
+
     fn setup(cloud: &Arc<FakeCloud>, desk: LightConfig) -> GoveeLan {
         let govee = GoveeLan::with_cloud(
             Ports {

@@ -861,6 +861,19 @@ impl LightKind for GoveeBle {
         }
     }
 
+    /// A flash borrows it only when it is in a colour or a white it was heard (or acknowledged)
+    /// to show, not too long ago: a scene, or a light out of range, is left alone.
+    fn restorable(&self, c: &LightConfig, now: Instant) -> Option<Status> {
+        self.shared.address(c)?;
+        let st = self.shared.state();
+        let known = st
+            .book
+            .get(&c.id)?
+            .light
+            .restorable(now, |at| FRESHNESS.is_fresh(at, now))?;
+        (known.mode != Some(SCENE_MODE)).then_some(known.status)
+    }
+
     /// The light's acknowledgements are the answer to a tap.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
         let failed = || ActionError::new("failed");
