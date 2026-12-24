@@ -31,7 +31,7 @@ impl CountdownsIntegration {
     fn report_of(cfg: &Config, config: &CountdownConfig, notes: Vec<String>) -> Report {
         let report = if !config.urls.is_empty() || !config.events.is_empty() {
             Report::on(NAME, vec![counted(config.urls.len(), config.events.len())])
-        } else if cfg.rest.contains_key("countdowns") {
+        } else if cfg.has_section("countdowns") {
             Report::unavailable(
                 NAME,
                 "nothing to count down to: no calendar feed and no date",
@@ -174,7 +174,11 @@ mod tests {
         assert!(feed.is_some() && built);
         use bureau_core::feed::Feed;
         let mut f = CountdownsFeed::new(dates.source.clone());
-        let p = f.read().unwrap().unwrap();
+        let p = f
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         let event = &p["events"][0];
         assert_eq!(
             (event["title"].as_str(), event["date"].as_str()),

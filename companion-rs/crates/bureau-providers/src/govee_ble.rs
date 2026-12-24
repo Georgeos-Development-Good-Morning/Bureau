@@ -91,6 +91,9 @@ pub const IDLE: Duration = Duration::from_secs(15);
 pub const EXCHANGE: Duration = Duration::from_millis(9500);
 /// What a toggle that has to ask for the light's state first keeps of that for itself.
 const TOGGLE_RESERVE: Duration = Duration::from_secs(2);
+/// A flash's colour and its put-back wait this long at most, queueing for the radio included: one
+/// radio serves every light, and a board tap waiting behind a flash must not run out of time.
+pub const FLASH_EXCHANGE: Duration = Duration::from_secs(3);
 /// The answers a connection keeps.
 pub const MAX_REPLIES: usize = 16;
 
@@ -861,15 +864,107 @@ impl LightKind for GoveeBle {
         }
     }
 
+    /// A flash borrows it only when it is in a colour or a white it was heard (or acknowledged)
+    /// to show, not too long ago: a scene, or a light out of range, is left alone.
+    fn restorable(&self, c: &LightConfig, now: Instant) -> Option<Status> {
+        self.shared.address(c)?;
+        let st = self.shared.state();
+        let known = st
+            .book
+            .get(&c.id)?
+            .light
+            .restorable(now, |at| FRESHNESS.is_fresh(at, now))?;
+        (known.mode != Some(SCENE_MODE)).then_some(known.status)
+    }
+
     /// The light's acknowledgements are the answer to a tap.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
+        self.tap_within(c, req, EXCHANGE)
+    }
+
+    fn flash(&self, c: &LightConfig, rgb: (u8, u8, u8)) -> Result<(), ActionError> {
+        let tap = crate::lights::tap_request(Tap::Rgb(rgb.0, rgb.1, rgb.2));
+        self.tap_within(c, &tap, FLASH_EXCHANGE)
+    }
+
+    /// Every tap in one exchange, holding the light's turn from the check of `ours()` to the
+    /// acknowledgements: a board tap waiting for the turn comes after and stands, and none can
+    /// slip in between the colour and the off.
+    fn put_back(
+        &self,
+        c: &LightConfig,
+        taps: &[Tap],
+        _sleep: &dyn Fn(Duration),
+        ours: &dyn Fn() -> bool,
+    ) -> Result<(), ActionError> {
+        let sh = &self.shared;
+        let Some(addr) = sh.address(c) else {
+            return Err(ActionError::new("not found"));
+        };
+        let until = Instant::now() + FLASH_EXCHANGE;
+        let turn = sh.turns.of(&c.id);
+        let Some(_turn) = lock_by(&turn, until) else {
+            return Err(ActionError::new("not found"));
+        };
+        if taps.is_empty() || !ours() {
+            return Ok(());
+        }
+        let p = profile_for(&c.sku, &c.dialect);
+        let mut k = sh
+            .state()
+            .book
+            .get(&c.id)
+            .and_then(|b| b.light.believed(Instant::now()))
+            .unwrap_or(Known {
+                status: UNHEARD,
+                mode: None,
+            });
+        let mut frames = Vec::new();
+        for tap in taps {
+            let Some(plan) = plan(Some(k.status), Some(*tap)) else {
+                return Err(ActionError::new("failed"));
+            };
+            frames.extend(frames_of(&plan.cmds, p));
+            k.status = plan.becomes;
+            if matches!(tap, Tap::Rgb(..) | Tap::Kelvin(_)) {
+                k.mode = Some(p.dialect);
+            }
+        }
+        let Some(replies) = sh.link.exchange(
+            addr,
+            &frames,
+            until.saturating_duration_since(Instant::now()),
+        ) else {
+            return Err(ActionError::new("not found"));
+        };
+        if !frames.iter().all(|f| acked(&replies, f)) {
+            return Err(ActionError::new("failed"));
+        }
+        sh.state()
+            .book
+            .entry(c.id.clone())
+            .or_default()
+            .tap_acked(k, Instant::now());
+        Ok(())
+    }
+}
+
+impl GoveeBle {
+    /// A tap within `budget` (the turn, the radio, the writes and the acknowledgements); the
+    /// light's acknowledgements are its answer.
+    fn tap_within(
+        &self,
+        c: &LightConfig,
+        req: &Request,
+        budget: Duration,
+    ) -> Result<(), ActionError> {
         let failed = || ActionError::new("failed");
         let sh = &self.shared;
         let Some(addr) = sh.address(c) else {
             return Err(failed());
         };
         let p = profile_for(&c.sku, &c.dialect);
-        let until = Instant::now() + EXCHANGE;
+        let until = Instant::now() + budget;
         // One tap at a time per light, from what it is known to be to its acknowledgement.
         let turn = sh.turns.of(&c.id);
         let Some(_turn) = lock_by(&turn, until) else {
@@ -910,16 +1005,7 @@ impl LightKind for GoveeBle {
         let Some(plan) = plan(Some(k.status), tap) else {
             return Err(failed());
         };
-        let mut frames: Vec<Frame> = plan
-            .cmds
-            .iter()
-            .map(|cmd| match cmd {
-                Cmd::Power(on) => power_frame(*on),
-                Cmd::Brightness(v) => brightness_frame(*v, p),
-                Cmd::Colour(Hue::Color(r, g, b)) => color_frame((*r, *g, *b), p),
-                Cmd::Colour(Hue::Kelvin(v)) => white_frame(*v, p),
-            })
-            .collect();
+        let mut frames = frames_of(&plan.cmds, p);
         k.status = plan.becomes;
         match (scene_code, tap) {
             (Some(code), _) => {
@@ -947,6 +1033,18 @@ impl LightKind for GoveeBle {
             .tap_acked(k, Instant::now());
         Ok(())
     }
+}
+
+/// The frames that say `cmds` in profile `p`'s dialect.
+fn frames_of(cmds: &[Cmd], p: Profile) -> Vec<Frame> {
+    cmds.iter()
+        .map(|cmd| match cmd {
+            Cmd::Power(on) => power_frame(*on),
+            Cmd::Brightness(v) => brightness_frame(*v, p),
+            Cmd::Colour(Hue::Color(r, g, b)) => color_frame((*r, *g, *b), p),
+            Cmd::Colour(Hue::Kelvin(v)) => white_frame(*v, p),
+        })
+        .collect()
 }
 
 // ---- finding lights (govee-scan --ble) ----------------------------------------------------------

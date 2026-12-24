@@ -164,7 +164,7 @@ _Avoid_: test case, shot, sweep entry
 ### In the companion
 
 **Feed**:
-One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself.
+One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself. Each round is one call (`Feed::round`): told whether the board's screen is lit and why it must send again (an action's refresh, the board's `forgot`), it answers with a `Reading`: the message, frames to follow it, when to come back, its trouble and a few words for the Status page, which also shows the feed under its own `label`.
 _Avoid_: poller, loop, integration, provider
 
 **Integration**:
@@ -184,12 +184,20 @@ What became of a firmware update, decided in one place from what the board says 
 _Avoid_: update result, rollback check
 
 **Known light state**:
-What the companion believes of one light (`bureau-providers/src/light_state.rs`), shared by the Govee LAN and Bluetooth kinds: what was asked, what was heard, which is newer, what a tap sends (a colour, white, brightness or scene wakes a light that is not known on) and what a flash puts back. What was only asked is never reported to the board as confirmed.
+What the companion believes of one light (`bureau-providers/src/light_state.rs`), shared by the Govee LAN and Bluetooth kinds: what was asked, what was heard, which is newer, what a tap sends (a colour, white, brightness or scene wakes a light that is not known on) and what a flash puts back (`Borrow`: a flash is ordinary taps, and what the person taps meanwhile stands). What was only asked is never reported to the board as confirmed.
 _Avoid_: light status, cache
 
 **Microphones**:
 The default microphones as an OS lists them (`bureau-providers/src/mic.rs`), with the rules over them: muted only when every one is, a key press mutes all unless all are muted, a failure puts back what was changed. The OS is only the adapter that reads and sets each one.
 _Avoid_: audio, mute provider
+
+**Web retry cycle**:
+How a source that asks a web service tries again (`bureau-providers/src/web.rs`, `Tries` with a `Backoff` per part): it asks whether a part is due, makes the request holding no lock, then settles what came of it: a success waits the period and clears the part's trouble; a refused key or token stops every try until the companion restarts and is said once; a rate limit holds as long as the service asked, whatever succeeds meanwhile; anything else backs off, doubling, and the trouble says when the next try is. What failed is a `Failure`, whose text never carries a key, a token or an address.
+_Avoid_: retry loop, error handling
+
+**Layout review**:
+What the companion makes of the tray app's Lights draft (`light_layout::review`, behind the read-only `review_light_layout` command): the entries in board order and which reach the board, why a group's name, members or a new group's id can't be taken, why a save would be refused, and whether config.toml's layout moved on since the draft began. The page keeps the draft and draws the review; it holds none of the rules.
+_Avoid_: client-side validation
 
 **Integration report**:
 What opening an integration decided, in words a person reads: on, not configured or unavailable on this computer, with the lines saying what it does or why it is absent (each light and how it is reached, the Transit source that runs) and the warnings its settings left. Made by the integration itself before anything is built, so `bureau doctor`, the log and the tray app's `Running::integrations` all show the companion's own decision. Never a secret's value.
@@ -204,7 +212,7 @@ The one TLS check the companion makes: it accepts the board's saved certificate 
 _Avoid_: trust store, CA bundle, skip-verify
 
 **Board link**:
-The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
+The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). One look (`look`: connect, a `hello` that takes the board from no one, close, within a time given) is how probe and an update's checks ask the board what it runs, signing in as this companion's one identity (`Who`: computer name, version, OS). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
 _Avoid_: board connection, client, board config
 
 **Runtime**:
@@ -248,7 +256,7 @@ The one way to one kind of internet host (releases, a service, a calendar, a wat
 _Avoid_: HTTP client, fetcher, API wrapper
 
 **Section reader**:
-The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`, `[media]`, `[countdowns]`, `[internet]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`, `[media]`, `[countdowns]`, `[internet]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it. `Config` keeps the tables private: the layout (`Config::light_layout`), the shortcut entries, which sections are written and every section are asked of it by name.
 _Avoid_: config parser, loader, `from_table`
 
 **Note**:

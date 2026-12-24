@@ -115,7 +115,8 @@ impl LightsIntegration {
         let (configs, _) = cfg.lights();
         // Groups, order and hiding; config::parse already refused a bad layout, so the default
         // here (no groups) is only for a Config built some other way.
-        let layout = bureau_core::light_layout::of_rest(&cfg.rest)
+        let layout = cfg
+            .light_layout()
             .map_err(|why| tracing::warn!("{why}"))
             .ok();
         let lights = Lights::system_with_layout(
@@ -617,7 +618,7 @@ mod tests {
         std::fs::write(&path, &text).unwrap();
         let cfg = parse(&text).unwrap();
         let (configs, _) = cfg.lights();
-        let layout = bureau_core::light_layout::of_rest(&cfg.rest).ok();
+        let layout = cfg.light_layout().ok();
         let lights = Lights::with_layout(
             configs,
             vec![Arc::new(Bulb::default())],

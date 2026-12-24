@@ -337,7 +337,7 @@ fn the_feed_keeps_pythons_period_and_policy() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
     let p = GithubFeed::new(Arc::new(source(&web, &clock, &[]))).policy();
     assert_eq!(p.period, Duration::from_secs(300));
-    assert!(p.always && p.backoff && !p.steady);
+    assert!(p.always && !p.steady);
 }
 
 /// After the board forgot, the last message goes again without a request: its ages have grown by
@@ -346,7 +346,9 @@ fn the_feed_keeps_pythons_period_and_policy() {
 fn a_remembered_message_has_aged() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(1_000.0));
     let mut feed = GithubFeed::new(Arc::new(source(&web, &clock, &["me/app"])));
-    feed.read().unwrap();
+    feed.round(&bureau_core::feed::Round::default())
+        .map(|r| r.message)
+        .unwrap();
     let asked = web.count();
     let message = |ci: u64, pr: u64, commit: u64| {
         let v = json!({

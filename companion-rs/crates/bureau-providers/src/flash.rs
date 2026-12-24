@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bureau_core::claude_tracker::State;
+use bureau_core::claude_tracker::Alerts;
 
 use crate::lights::{ALERT_HOLD, ALERT_RGB, Lights, USAGE_RGB};
 
@@ -33,28 +33,34 @@ pub struct FlashLights {
 }
 
 impl FlashLights {
-    /// None when no `flash_lights` are configured or there are no lights at all.
+    /// None when no `flash_lights` are configured or there are no lights at all. Starts the
+    /// lights (listening for them, polling them): a flash comes board or no board, and a light
+    /// whose state was never heard can't be put back, so it would never flash. Starting is
+    /// idempotent: the lights feed starts them again when a board signs in.
     pub fn new(lights: Option<Arc<Lights>>, ids: Vec<String>, usage_pct: u32) -> Option<Arc<Self>> {
         let lights = lights.filter(|l| !l.is_empty())?;
-        (!ids.is_empty()).then(|| {
-            Arc::new(Self {
-                lights,
-                ids,
-                usage_pct,
-                pending: Mutex::default(),
-                busy: Arc::default(),
-                hold: ALERT_HOLD,
-                sleep: Arc::new(std::thread::sleep),
-            })
-        })
+        if ids.is_empty() {
+            return None;
+        }
+        lights.start();
+        Some(Arc::new(Self {
+            lights,
+            ids,
+            usage_pct,
+            pending: Mutex::default(),
+            busy: Arc::default(),
+            hold: ALERT_HOLD,
+            sleep: Arc::new(std::thread::sleep),
+        }))
     }
 
-    /// One round's alerts: what to do with them, now (Python's `_light_alert`).
-    pub fn alert(&self, alerts: &[(String, State)], usage_hit: bool) {
+    /// One poll's alerts (`Claude::poll`, board or no board): what to do with them, now
+    /// (Python's `_light_alert`).
+    pub fn alert(&self, alerts: &Alerts) {
         let now = Instant::now();
         let (rgb, why) = {
             let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            p.usage = p.usage || usage_hit;
+            p.usage = p.usage || alerts.usage;
             if self.busy.load(Ordering::Acquire) {
                 return;
             }
@@ -65,7 +71,7 @@ impl FlashLights {
                     USAGE_RGB,
                     format!("the current session is at {} %", self.usage_pct),
                 )
-            } else if !alerts.is_empty() && gap_over {
+            } else if !alerts.sessions.is_empty() && gap_over {
                 (ALERT_RGB, "an agent session needs you".to_string())
             } else {
                 return;
@@ -105,13 +111,34 @@ impl FlashLights {
 }
 
 #[cfg(test)]
+impl FlashLights {
+    /// For tests: holds the colour for no time at all.
+    pub(crate) fn without_hold(mut self: Arc<Self>) -> Arc<Self> {
+        let f = Arc::get_mut(&mut self).expect("not shared yet");
+        f.sleep = Arc::new(|_| {});
+        self
+    }
+
+    /// For tests: waits for the flash on, if any, to end.
+    pub(crate) fn settle(&self) {
+        for _ in 0..200 {
+            if !self.busy.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the flash never ended");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::govee::Hue;
+    use crate::govee::{Hue, Status};
     use crate::light_reading::Description;
-    use crate::lights::{LightKind, Restore};
+    use crate::lights::LightKind;
     use bureau_core::actions::ActionError;
-    use bureau_core::lights::{LightConfig, Request};
+    use bureau_core::lights::{LightConfig, Request, Tap};
 
     /// Knows every light's colour; remembers the colours it was told to show.
     #[derive(Default)]
@@ -123,19 +150,18 @@ mod tests {
         fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
             Description::default()
         }
-        fn tap(&self, _c: &LightConfig, _r: &Request) -> Result<(), ActionError> {
-            Ok(())
-        }
-        fn colour_state(&self, _c: &LightConfig, _now: Instant) -> Option<Restore> {
-            Some(Restore {
-                on: true,
-                hue: Hue::Color(9, 9, 9),
-            })
-        }
-        fn show(&self, _c: &LightConfig, hue: Hue) {
-            if let Hue::Color(r, g, b) = hue {
+        fn tap(&self, _c: &LightConfig, r: &Request) -> Result<(), ActionError> {
+            if let Some(Tap::Rgb(r, g, b)) = r.tap {
                 self.0.lock().unwrap().push((r, g, b));
             }
+            Ok(())
+        }
+        fn restorable(&self, _c: &LightConfig, _now: Instant) -> Option<Status> {
+            Some(Status {
+                on: true,
+                brightness: 100,
+                hue: Some(Hue::Color(9, 9, 9)),
+            })
         }
     }
 
@@ -149,46 +175,51 @@ mod tests {
             ..LightConfig::default()
         };
         let lights = Arc::new(Lights::new(vec![cfg], vec![kind.clone()]));
-        let mut f =
-            Arc::try_unwrap(FlashLights::new(Some(lights), vec!["desk".into()], 90).unwrap())
-                .ok()
-                .unwrap();
-        f.sleep = Arc::new(|_| {});
-        (Arc::new(f), kind)
+        let f = FlashLights::new(Some(lights), vec!["desk".into()], 90)
+            .unwrap()
+            .without_hold();
+        (f, kind)
     }
 
     fn settle(f: &FlashLights) {
-        for _ in 0..200 {
-            if !f.busy.load(Ordering::Acquire) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the flash never ended");
+        f.settle();
     }
 
-    fn need() -> Vec<(String, State)> {
-        vec![("1e98f4c7".into(), State::Permission)]
+    fn need() -> Alerts {
+        Alerts {
+            sessions: vec![(
+                "1e98f4c7".into(),
+                bureau_core::claude_tracker::State::Permission,
+            )],
+            usage: false,
+        }
+    }
+
+    fn usage() -> Alerts {
+        Alerts {
+            usage: true,
+            ..Alerts::default()
+        }
     }
 
     #[test]
     fn a_session_needing_you_flashes_orange_then_goes_back() {
         let (f, kind) = flash();
-        f.alert(&need(), false);
+        f.alert(&need());
         settle(&f);
-        assert_eq!(*kind.0.lock().unwrap(), [ALERT_RGB, (9, 9, 9), (9, 9, 9)]);
+        assert_eq!(*kind.0.lock().unwrap(), [ALERT_RGB, (9, 9, 9)]);
     }
 
     #[test]
     fn alerts_come_at_most_every_twenty_seconds() {
         let (f, kind) = flash();
-        f.alert(&need(), false);
+        f.alert(&need());
         settle(&f);
-        f.alert(&need(), false);
+        f.alert(&need());
         settle(&f);
         assert_eq!(
             kind.0.lock().unwrap().len(),
-            3,
+            2,
             "the second one was held back"
         );
     }
@@ -197,37 +228,37 @@ mod tests {
     fn the_usage_alert_is_red_and_waits_for_its_turn_instead_of_being_dropped() {
         let (f, kind) = flash();
         f.busy.store(true, Ordering::Release); // a flash is on
-        f.alert(&[], true);
+        f.alert(&usage());
         assert!(kind.0.lock().unwrap().is_empty());
         f.busy.store(false, Ordering::Release);
-        f.alert(&[], false); // the next round: it goes now
+        f.alert(&Alerts::default()); // the next round: it goes now
         settle(&f);
         assert_eq!(kind.0.lock().unwrap()[0], USAGE_RGB);
-        f.alert(&[], false);
+        f.alert(&Alerts::default());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3, "once");
+        assert_eq!(kind.0.lock().unwrap().len(), 2, "once");
     }
 
     #[test]
     fn usage_alerts_keep_the_gap_too_and_wait_for_it() {
         let (f, kind) = flash();
-        f.alert(&[], true);
+        f.alert(&usage());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3);
-        f.alert(&[], true); // another one right away: held back, not dropped
+        assert_eq!(kind.0.lock().unwrap().len(), 2);
+        f.alert(&usage()); // another one right away: held back, not dropped
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3, "no second flash");
+        assert_eq!(kind.0.lock().unwrap().len(), 2, "no second flash");
         assert!(f.pending.lock().unwrap().usage, "still waiting");
         // and an agent alert is held back by the usage one as well
-        f.alert(&need(), false);
+        f.alert(&need());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 3);
+        assert_eq!(kind.0.lock().unwrap().len(), 2);
         // the gap over: it goes
         f.pending.lock().unwrap().last = Some(Instant::now() - ALERT_GAP);
-        f.alert(&[], false);
+        f.alert(&Alerts::default());
         settle(&f);
-        assert_eq!(kind.0.lock().unwrap().len(), 6);
-        assert_eq!(kind.0.lock().unwrap()[3], USAGE_RGB);
+        assert_eq!(kind.0.lock().unwrap().len(), 4);
+        assert_eq!(kind.0.lock().unwrap()[2], USAGE_RGB);
     }
 
     #[test]

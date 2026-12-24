@@ -13,8 +13,6 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
-
 use crate::text::printable;
 
 /// Longest error line kept for the window.
@@ -23,6 +21,8 @@ const ERROR_MAX: usize = 160;
 #[derive(Debug, Clone, PartialEq)]
 struct FeedRecord {
     name: String,
+    /// What the Status page calls it (`Feed::label`).
+    label: String,
     /// Unix seconds of the last good read.
     last_ok: Option<f64>,
     error: Option<String>,
@@ -75,6 +75,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedSnapshot {
     pub name: String,
+    pub label: String,
     pub last_ok_age_s: Option<u64>,
     pub error: Option<String>,
     pub detail: Option<String>,
@@ -110,13 +111,14 @@ impl Telemetry {
         s.feeds.clear();
     }
 
-    /// The feeds of a new session, none of which has read anything yet.
-    pub fn feeds_begin(&self, names: &[&str]) {
+    /// The feeds of a new session, by name and label, none of which has read anything yet.
+    pub fn feeds_begin(&self, feeds: &[(&str, &str)]) {
         let mut s = self.lock();
-        s.feeds = names
+        s.feeds = feeds
             .iter()
-            .map(|n| FeedRecord {
+            .map(|(n, label)| FeedRecord {
                 name: printable(n, 32),
+                label: printable(label, 32),
                 last_ok: None,
                 error: None,
                 detail: None,
@@ -128,15 +130,15 @@ impl Telemetry {
         self.lock().feeds.clear();
     }
 
-    /// A good read at `at`; `payload` is what it produced (None: nothing to send this round).
-    pub fn feed_read(&self, name: &str, at: f64, payload: Option<&serde_json::Map<String, Value>>) {
-        let detail = payload.and_then(|p| describe(name, p));
+    /// A good read at `at`. `sent`: it came to a message, whose `detail` (`Reading::detail`)
+    /// is kept; a round with nothing to send keeps the detail of the last one that had.
+    pub fn feed_read(&self, name: &str, at: f64, sent: bool, detail: Option<String>) {
         let mut s = self.lock();
         if let Some(f) = s.feeds.iter_mut().find(|f| f.name == name) {
             f.last_ok = Some(at);
             f.error = None;
-            if payload.is_some() {
-                f.detail = detail;
+            if sent {
+                f.detail = detail.map(|d| printable(&d, 64));
             }
         }
     }
@@ -165,6 +167,7 @@ impl Telemetry {
             .iter()
             .map(|f| FeedSnapshot {
                 name: f.name.clone(),
+                label: f.label.clone(),
                 last_ok_age_s: f.last_ok.map(age),
                 error: f.error.clone(),
                 detail: f.detail.clone(),
@@ -200,26 +203,6 @@ pub fn lights_detail(lights: &[LightRecord]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// A few words about a reading. Only feeds whose payload says something useful have a detail
-/// (the lights' is worked out from the lights themselves, in `snapshot`).
-fn describe(name: &str, payload: &serde_json::Map<String, Value>) -> Option<String> {
-    match name {
-        "media" => {
-            let title = payload
-                .get("title")
-                .and_then(Value::as_str)
-                .is_some_and(|t| !t.is_empty());
-            let text = match (payload.get("playing").and_then(Value::as_bool), title) {
-                (Some(true), _) => "Playing",
-                (_, true) => "Paused",
-                _ => "Nothing playing",
-            };
-            Some(text.into())
-        }
-        _ => None,
-    }
-}
-
 /// Notes a signed-in session until the guard is dropped (also when the session's task is
 /// aborted or its runtime is dropped).
 pub struct SessionGuard(Arc<Telemetry>);
@@ -241,8 +224,8 @@ impl Drop for SessionGuard {
 pub struct FeedsGuard(Arc<Telemetry>);
 
 impl FeedsGuard {
-    pub fn start(telemetry: Arc<Telemetry>, names: &[&str]) -> Self {
-        telemetry.feeds_begin(names);
+    pub fn start(telemetry: Arc<Telemetry>, feeds: &[(&str, &str)]) -> Self {
+        telemetry.feeds_begin(feeds);
         Self(telemetry)
     }
 }
@@ -255,8 +238,8 @@ impl Drop for FeedsGuard {
 
 impl Telemetry {
     /// A good read now.
-    pub fn read_now(&self, name: &str, payload: Option<&serde_json::Map<String, Value>>) {
-        self.feed_read(name, now(), payload);
+    pub fn read_now(&self, name: &str, sent: bool, detail: Option<String>) {
+        self.feed_read(name, now(), sent, detail);
     }
 
     /// What the window shows now.
@@ -268,11 +251,6 @@ impl Telemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn map(v: Value) -> serde_json::Map<String, Value> {
-        v.as_object().unwrap().clone()
-    }
 
     #[test]
     fn nothing_is_known_before_a_session() {
@@ -284,7 +262,7 @@ mod tests {
     fn a_session_and_its_feeds_are_counted_from_when_they_started_and_read() {
         let t = Telemetry::default();
         t.session_started(1_000.0, Some("1.2.3\u{1b}[0m"));
-        t.feeds_begin(&["stats", "media"]);
+        t.feeds_begin(&[("stats", "This PC"), ("media", "Music")]);
         let s = t.snapshot(1_060.0);
         assert_eq!(s.connected_for_s, Some(60));
         assert_eq!(s.firmware.as_deref(), Some("1.2.3[0m"));
@@ -293,11 +271,17 @@ mod tests {
             s.feeds[0].last_ok_age_s, None,
             "nothing read yet is unknown"
         );
-        t.feed_read("media", 1_050.0, Some(&map(json!({"playing": true}))));
-        t.feed_read("stats", 1_055.0, None);
+        t.feed_read("media", 1_050.0, true, Some("Playing".into()));
+        t.feed_read("stats", 1_055.0, true, None);
+        t.feed_read("media", 1_055.0, false, None);
         let s = t.snapshot(1_060.0);
-        assert_eq!(s.feeds[1].last_ok_age_s, Some(10));
-        assert_eq!(s.feeds[1].detail.as_deref(), Some("Playing"));
+        assert_eq!(s.feeds[1].last_ok_age_s, Some(5));
+        assert_eq!(
+            s.feeds[1].detail.as_deref(),
+            Some("Playing"),
+            "kept through a round with nothing to send"
+        );
+        assert_eq!(s.feeds[1].label, "Music");
         assert_eq!(s.feeds[0].last_ok_age_s, Some(5));
         assert_eq!(s.feeds[0].detail, None);
     }
@@ -305,24 +289,24 @@ mod tests {
     #[test]
     fn a_failure_shows_until_the_next_good_read_and_keeps_the_last_time() {
         let t = Telemetry::default();
-        t.feeds_begin(&["github"]);
-        t.feed_read("github", 10.0, None);
+        t.feeds_begin(&[("github", "GitHub")]);
+        t.feed_read("github", 10.0, false, None);
         t.feed_failed("github", "rate limited\u{7}");
         let f = &t.snapshot(20.0).feeds[0];
         assert_eq!(f.error.as_deref(), Some("rate limited"));
         assert_eq!(f.last_ok_age_s, Some(10));
-        t.feed_read("github", 25.0, None);
+        t.feed_read("github", 25.0, false, None);
         assert_eq!(t.snapshot(30.0).feeds[0].error, None);
     }
 
     #[test]
     fn a_feed_that_was_not_started_is_ignored_and_the_end_forgets_everything() {
         let t = Telemetry::default();
-        t.feed_read("ghost", 1.0, None);
+        t.feed_read("ghost", 1.0, false, None);
         t.feed_failed("ghost", "x");
         assert!(t.snapshot(2.0).feeds.is_empty());
         t.session_started(1.0, None);
-        t.feeds_begin(&["lights"]);
+        t.feeds_begin(&[("lights", "Lights")]);
         t.session_ended();
         assert_eq!(t.snapshot(5.0), Snapshot::default());
     }
@@ -343,12 +327,12 @@ mod tests {
         let given = lights.clone();
         let t = Telemetry::default();
         t.set_lights(Arc::new(move || given.clone()));
-        t.feeds_begin(&["lights"]);
+        t.feeds_begin(&[("lights", "Lights")]);
         assert!(
             t.snapshot(1.0).lights.is_empty(),
             "not before the first read"
         );
-        t.feed_read("lights", 1.0, Some(&map(json!({"lights": []}))));
+        t.feed_read("lights", 1.0, true, None);
         let s = t.snapshot(1.0);
         assert_eq!(s.lights, lights);
         assert_eq!(
@@ -357,13 +341,5 @@ mod tests {
         );
         t.feeds_ended();
         assert!(t.snapshot(2.0).lights.is_empty(), "nor after the session");
-    }
-
-    #[test]
-    fn media_detail_is_playing_paused_or_nothing() {
-        let d = |v: Value| describe("media", &map(v)).unwrap();
-        assert_eq!(d(json!({"playing": true, "title": "x"})), "Playing");
-        assert_eq!(d(json!({"playing": false, "title": "x"})), "Paused");
-        assert_eq!(d(json!({"playing": false})), "Nothing playing");
     }
 }

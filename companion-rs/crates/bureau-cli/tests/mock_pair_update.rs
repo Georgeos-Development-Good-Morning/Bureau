@@ -13,15 +13,38 @@ use std::time::Duration;
 
 use bureau_core::credentials::{self, Credentials};
 use bureau_core::keyring::{Keyring, MemoryStore};
-use bureau_core::link::{BoardLink, LinkError};
-use bureau_core::ota::{self, AskParams, Asked, Upload, board_firmware, sha256_hex};
+use bureau_core::link::{BoardLink, LinkError, Who};
+use bureau_core::ota::{self, AskParams, Asked, Upload, look_at_board, sha256_hex};
 use bureau_core::pairing::{PairError, request_token, save_pairing};
 use bureau_core::peek::peek_certificate;
 use bureau_core::tls::{fingerprint, load_cert};
+use bureau_core::update_fate::Sighting;
 use common::{Mock, start_mock};
 
 const CODE: &str = "482913";
 const LIMIT: Duration = Duration::from_secs(10);
+
+fn who() -> Who {
+    Who {
+        computer: "TEST-PC".into(),
+        version: "0.3.0".into(),
+        os: "linux".into(),
+    }
+}
+
+/// What the board says it runs, from one look.
+async fn runs(mock: &Mock, creds: &Credentials) -> Sighting {
+    let link = BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone());
+    look_at_board(&link, &who(), LIMIT).await
+}
+
+/// Running `firmware`, kept (not on trial).
+fn running(firmware: &str) -> Sighting {
+    Sighting::Running {
+        firmware: firmware.into(),
+        trial: Some(false),
+    }
+}
 
 fn image(version: &str, len: usize) -> Vec<u8> {
     let mut im = vec![0u8; len];
@@ -36,18 +59,9 @@ async fn paired(mock: &Mock, dir: &std::path::Path) -> Credentials {
     let pin = peek_certificate("127.0.0.1", mock.port, LIMIT)
         .await
         .unwrap();
-    let token = request_token(
-        "127.0.0.1",
-        mock.port,
-        &pin,
-        CODE,
-        "TEST-PC",
-        "0.3.0",
-        "linux",
-        LIMIT,
-    )
-    .await
-    .unwrap();
+    let token = request_token("127.0.0.1", mock.port, &pin, CODE, &who(), LIMIT)
+        .await
+        .unwrap();
     let keys = Keyring::new(MemoryStore::default(), "bureau");
     save_pairing(dir, &token, &pin, &keys).unwrap();
     let raw = keys.get("board-token").unwrap().unwrap();
@@ -76,17 +90,7 @@ async fn pairing_agrees_with_the_mock_board() {
         "both sides fingerprint the certificate the same way"
     );
 
-    let wrong = request_token(
-        "127.0.0.1",
-        mock.port,
-        &pin,
-        "000000",
-        "TEST-PC",
-        "0.3.0",
-        "linux",
-        LIMIT,
-    )
-    .await;
+    let wrong = request_token("127.0.0.1", mock.port, &pin, "000000", &who(), LIMIT).await;
     assert!(
         matches!(wrong, Err(PairError::Refused { ref code, .. }) if code == "bad_code"),
         "{wrong:?}"
@@ -95,27 +99,9 @@ async fn pairing_agrees_with_the_mock_board() {
     let creds = paired(&mock, tmp.path()).await;
     assert_eq!(creds.token.expose().len(), 64);
     // The paired token signs in over the pinned connection: the board that issued it welcomes it.
-    let fw = board_firmware(
-        &BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone()),
-        "0.3.0",
-        "TEST-PC",
-        LIMIT,
-        Duration::from_millis(200),
-    )
-    .await;
-    assert_eq!(fw, Ok(Some("0.3.17".into())));
+    assert_eq!(runs(&mock, &creds).await, running("0.3.17"));
     // A code is good once: pairing again with it is refused as the firmware refuses it.
-    let again = request_token(
-        "127.0.0.1",
-        mock.port,
-        &pin,
-        CODE,
-        "TEST-PC",
-        "0.3.0",
-        "linux",
-        LIMIT,
-    )
-    .await;
+    let again = request_token("127.0.0.1", mock.port, &pin, CODE, &who(), LIMIT).await;
     assert!(
         matches!(again, Err(PairError::Refused { ref code, .. }) if code == "pair_closed"),
         "{again:?}"
@@ -141,12 +127,13 @@ async fn conversation(
     };
     let cancel = AtomicBool::new(false);
     let asked = ota::ask_board(&http, &ask, Duration::from_millis(20), &mut || {}, &cancel).await;
-    let upload = match &asked {
-        Asked::Allowed(g) => Some(
+    // The rule `bureau update` follows: the board's grant, or none for a board from before it.
+    let upload = match asked.grant() {
+        Some(grant) => Some(
             ota::post_image(
                 &http,
                 im,
-                g,
+                grant,
                 force,
                 Duration::from_secs(30),
                 &mut |_| {},
@@ -154,19 +141,7 @@ async fn conversation(
             )
             .await,
         ),
-        Asked::Unsupported => Some(
-            ota::post_image(
-                &http,
-                im,
-                "",
-                force,
-                Duration::from_secs(30),
-                &mut |_| {},
-                &cancel,
-            )
-            .await,
-        ),
-        _ => None,
+        None => None,
     };
     (asked, upload)
 }
@@ -194,17 +169,18 @@ async fn an_update_is_asked_allowed_installed_and_the_board_runs_it() {
         matches!(upload, Some(Upload::Installed(ref t)) if t.contains("restarting")),
         "{upload:?}"
     );
-    let fw = board_firmware(
-        &BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone()),
-        "0.3.0",
-        "TEST-PC",
-        LIMIT,
-        Duration::from_millis(200),
-    )
-    .await;
+    // It restarts: asked until it is back.
+    let mut seen = runs(&mock, &creds).await;
+    for _ in 0..50 {
+        if seen != Sighting::Absent {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        seen = runs(&mock, &creds).await;
+    }
     assert_eq!(
-        fw,
-        Ok(Some("0.3.18".into())),
+        seen,
+        running("0.3.18"),
         "the mock board now says it runs the new firmware"
     );
 }
@@ -296,8 +272,7 @@ async fn update_ending(ending: &[&str]) -> (i32, String) {
         file: &file,
         force: false,
         verify: true,
-        computer: "TEST-PC",
-        version: "0.3.0",
+        who: who(),
         poll: Duration::from_millis(20),
         limits: Limits {
             decide_within: Duration::from_secs(5),

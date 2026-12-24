@@ -29,10 +29,10 @@ pub fn doctor(dir: &Path, cfg: &Config) -> Vec<String> {
     let on = |name: &str| reports.iter().any(|r| r.name == name && r.is_on());
     let (companion, lock_held) = companion_line(dir);
     let now = bureau_core::board_info::unix_now();
-    let (board, diag) = crate::doctor_warnings::board_lines(dir, now);
+    let (board, report) = crate::doctor_warnings::board_lines(dir, now);
     let warnings = crate::doctor_warnings::warnings(
         cfg,
-        diag.as_ref(),
+        report.as_ref(),
         lock_held,
         &crate::doctor_warnings::System,
         now,
@@ -178,7 +178,7 @@ fn secret_lines<S: CredentialStore>(secrets: &Secrets<S>) -> Vec<String> {
 fn spool_lines(dir: &Path, cfg: &Config) -> Vec<String> {
     use bureau_core::claude_tracker::{ClaudeConfig, NoFocus, Tracker};
     let tracker = Tracker::new(
-        ClaudeConfig::from_config(&cfg.rest, dir),
+        ClaudeConfig::from_config(cfg, dir),
         std::sync::Arc::new(NoFocus),
     );
     tracker

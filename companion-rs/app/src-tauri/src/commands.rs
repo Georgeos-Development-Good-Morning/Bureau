@@ -19,7 +19,7 @@ use bureau_core::config;
 use bureau_core::config_view::ConfigView;
 use bureau_core::keyring::CredentialStore;
 use bureau_core::keyring_windows::WinCredStore;
-use bureau_core::light_layout::LayoutEdit;
+use bureau_core::light_layout::{self, LayoutEdit, LayoutReview, NewGroup};
 use bureau_core::link::BoardLink;
 use bureau_core::secrets::Secrets;
 use bureau_core::settings::{self, Place, Redacted, SettingError, SettingsView};
@@ -313,6 +313,23 @@ impl<S: CredentialStore> Ctx<S> {
         Ok(DONE)
     }
 
+    /// What the Lights page's draft comes to over config.toml as it is now (`light_layout::review`):
+    /// read only, nothing is written.
+    pub fn review_light_layout(
+        &self,
+        edit: &LayoutEdit,
+        new_group: Option<&NewGroup>,
+        base: Option<&str>,
+    ) -> Result<LayoutReview, String> {
+        let path = light_layout::config_path(&self.dir);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("couldn't read config.toml: {e}")),
+        };
+        light_layout::review(&text, edit, new_group, base)
+    }
+
     /// Replaces the lights' groups, order and hidden list (what the Lights page sends). The
     /// refusal text names the entry at fault and nothing has been written.
     ///
@@ -322,7 +339,7 @@ impl<S: CredentialStore> Ctx<S> {
     pub fn set_light_layout(&self, edit: &LayoutEdit, base: Option<&str>) -> Result<Done, String> {
         let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         settings::set_light_layout(&self.dir, edit, base).map_err(|e| match e {
-            SettingError::StaleLayout => "config.toml changed since this page loaded the lights. Discard your changes to load it again.".into(),
+            SettingError::StaleLayout => light_layout::STALE_NOTE.into(),
             e => e.to_string(),
         })?;
         self.controls.restart_if_running();
@@ -428,6 +445,20 @@ pub async fn set_light_layout(
 ) -> Result<Done, String> {
     let ctx = ctx.inner().clone();
     reply(blocking(move || ctx.set_light_layout(&layout, base.as_deref())).await??)
+}
+
+#[tauri::command]
+pub async fn review_light_layout(
+    ctx: State<'_, Shared>,
+    layout: LayoutEdit,
+    new_group: Option<NewGroup>,
+    base: Option<String>,
+) -> Result<LayoutReview, String> {
+    let ctx = ctx.inner().clone();
+    reply(
+        blocking(move || ctx.review_light_layout(&layout, new_group.as_ref(), base.as_deref()))
+            .await??,
+    )
 }
 
 #[tauri::command]
@@ -689,6 +720,32 @@ kind = \"govee\"
             std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
             text
         );
+    }
+
+    #[test]
+    fn a_review_reads_the_file_as_it_is_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, fake) = ctx(dir.path());
+        let none = c
+            .review_light_layout(&LayoutEdit::default(), None, None)
+            .unwrap();
+        assert!(none.entries.is_empty(), "no config.toml: no lights");
+        let file = "[[lights]]\nid = \"a\"\nname = \"A\"\nkind = \"govee\"\n";
+        std::fs::write(dir.path().join("config.toml"), file).unwrap();
+        let base = c.config_view().unwrap().layout.fingerprint;
+        let hide = LayoutEdit {
+            hidden: vec!["a".into()],
+            ..LayoutEdit::default()
+        };
+        let r = c.review_light_layout(&hide, None, Some(&base)).unwrap();
+        assert!(r.entries[0].hidden && !r.entries[0].on_board && r.stale.is_none());
+        let r = c.review_light_layout(&hide, None, Some("other")).unwrap();
+        assert_eq!(r.stale.as_deref(), Some(light_layout::STALE_NOTE));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            file
+        );
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 0);
     }
 
     #[test]

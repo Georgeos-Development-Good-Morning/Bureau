@@ -674,7 +674,7 @@ mod tests {
             con.output()
         );
         let cfg = bureau_core::config::load(dir.path()).unwrap();
-        let layout = bureau_core::light_layout::of_rest(&cfg.rest).unwrap();
+        let layout = cfg.light_layout().unwrap();
         assert!(
             layout.shown().iter().any(|e| e.id == "new"),
             "the new light has a card: {:?}",

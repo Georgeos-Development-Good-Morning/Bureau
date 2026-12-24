@@ -25,6 +25,12 @@ const MAX_LIST: usize = 64;
 /// A group name is only shown (the board cuts it to `board_slots::LIGHT_NAME`); this just bounds
 /// what is stored.
 const NAME_MAX_BYTES: usize = 64;
+/// What a save made from a layout the file no longer has is told (and the editor, before it).
+pub const STALE_NOTE: &str =
+    "config.toml changed since this page loaded the lights. Discard your changes to load it again.";
+
+mod review;
+pub use review::{LayoutReview, NewGroup, NewGroupReview, Problem, ReviewedEntry, review};
 
 /// One `[[light_groups]]` table.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -241,7 +247,7 @@ pub fn parse(rest: &toml::Table, lights: &[LightConfig]) -> Result<Layout, Strin
 }
 
 /// The layout of a loaded config's `rest` (no `[[lights]]` the board would drop are counted).
-pub fn of_rest(rest: &toml::Table) -> Result<Layout, String> {
+pub(crate) fn of_rest(rest: &toml::Table) -> Result<Layout, String> {
     parse(rest, &crate::lights::lights(rest).0)
 }
 
@@ -473,7 +479,7 @@ pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, WriteE
     if hidden {
         // The file as it is now, not the layout in memory (a hand edit may have changed it).
         let cfg = config::parse(&out).map_err(|e| Refused(e.to_string()))?;
-        let layout = of_rest(&cfg.rest).map_err(Refused)?;
+        let layout = cfg.light_layout().map_err(Refused)?;
         if layout.entry(id).is_none() {
             return Err(WriteError::UnknownId);
         }
@@ -481,11 +487,51 @@ pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, WriteE
     Ok(out)
 }
 
-fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
-    let ids = |list: &[String], what: &str| -> Result<(), String> {
+/// Why `name` can't be a group's name, in the window's words; None: it can.
+fn name_problem(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        Some("Give the group a name.".into())
+    } else if name.len() > NAME_MAX_BYTES {
+        Some(format!("The name is over {NAME_MAX_BYTES} bytes."))
+    } else if name.chars().any(char::is_control) {
+        Some("The name has control characters.".into())
+    } else {
+        None
+    }
+}
+
+/// Why `id` can't be a group's id whatever else is in the file, in the window's words.
+fn id_problem(id: &str) -> Option<String> {
+    if id.is_empty() {
+        Some("Give the group an id.".into())
+    } else if id.len() > board_slots::ID {
+        Some(format!("The id is over {} bytes.", board_slots::ID))
+    } else if !takes_id(id) {
+        Some("The id has control characters.".into())
+    } else {
+        None
+    }
+}
+
+/// How long `edit`'s lists may be, checked before anything is built from them.
+fn check_sizes(edit: &LayoutEdit) -> Result<(), String> {
+    if edit.groups.len() > MAX_LIST {
+        return Err("too many groups".into());
+    }
+    let lists = [(&edit.order, "order"), (&edit.hidden, "hidden")]
+        .into_iter()
+        .chain(edit.groups.iter().map(|g| (&g.members, "members")));
+    for (list, what) in lists {
         if list.len() > MAX_LIST {
             return Err(format!("{what} is too long"));
         }
+    }
+    Ok(())
+}
+
+fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
+    check_sizes(edit)?;
+    let ids = |list: &[String], what: &str| -> Result<(), String> {
         for id in list {
             if id.is_empty() || !takes_id(id) {
                 return Err(format!("{what} has an id the board can't keep"));
@@ -493,23 +539,17 @@ fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
         }
         Ok(())
     };
-    if edit.groups.len() > MAX_LIST {
-        return Err("too many groups".into());
-    }
     ids(&edit.order, "order")?;
     ids(&edit.hidden, "hidden")?;
     for g in &edit.groups {
         let id = shown_id(&g.id);
-        if g.id.is_empty() || !takes_id(&g.id) {
+        if id_problem(&g.id).is_some() {
             return Err(format!(
                 "light group {id}: its id is empty, over {} bytes or has control characters",
                 board_slots::ID
             ));
         }
-        if g.name.trim().is_empty()
-            || g.name.len() > NAME_MAX_BYTES
-            || g.name.chars().any(char::is_control)
-        {
+        if name_problem(&g.name).is_some() {
             return Err(format!(
                 "light group {id}: the name is empty, too long or has control characters"
             ));
@@ -599,7 +639,8 @@ pub fn write_layout(
     written(edit(path, IfMissing::Empty, |text| {
         if let Some(base) = base {
             let now = config::parse(text).map_err(|e| WriteError::Refused(e.to_string()))?;
-            if of_rest(&now.rest)
+            if now
+                .light_layout()
                 .map_err(WriteError::Refused)?
                 .fingerprint()
                 != base
@@ -632,7 +673,7 @@ mod tests {
         let cfg = config::parse(&format!("{}{extra}", lights(&["a", "b", "c", "d"])));
         // `config::parse` runs the same check, so a refusal may come from there.
         cfg.map_err(|e| e.to_string())
-            .and_then(|c| of_rest(&c.rest))
+            .and_then(|c| c.light_layout())
     }
 
     fn ids(l: &Layout) -> Vec<&str> {
@@ -691,7 +732,7 @@ mod tests {
             lights(&refs)
         ))
         .unwrap();
-        let l = of_rest(&cfg.rest).unwrap();
+        let l = cfg.light_layout().unwrap();
         assert_eq!(l.entries().len(), 9);
         let shown: Vec<&str> = l.shown().iter().map(|e| e.id.as_str()).collect();
         assert_eq!(shown, ["l0", "l3", "l4", "l5", "l6", "l7"]);
@@ -788,7 +829,7 @@ mod tests {
             lights(&refs)
         ))
         .unwrap();
-        assert_eq!(of_rest(&cfg.rest).unwrap().entries().len(), 1);
+        assert_eq!(cfg.light_layout().unwrap().entries().len(), 1);
     }
 
     #[test]
@@ -866,14 +907,14 @@ mod tests {
             "{out}"
         );
         let cfg = config::parse(&out).unwrap();
-        let l = of_rest(&cfg.rest).unwrap();
+        let l = cfg.light_layout().unwrap();
         assert_eq!(ids(&l), ["pair"]);
         assert_eq!(l.groups, edit.groups);
         // an empty edit takes the groups away again
         let cleared = apply_layout(&out, &LayoutEdit::default()).unwrap();
         assert!(!cleared.contains("light_groups"), "{cleared}");
         assert_eq!(
-            ids(&of_rest(&config::parse(&cleared).unwrap().rest).unwrap()),
+            ids(&config::parse(&cleared).unwrap().light_layout().unwrap()),
             ["a", "b"]
         );
     }
@@ -974,7 +1015,7 @@ mod edit_tests {
         let out = apply_hidden(&out, "b", false).unwrap();
         assert!(out.contains("# the attic"), "{out}");
         let cfg = config::parse(&out).unwrap();
-        assert_eq!(of_rest(&cfg.rest).unwrap().board.hidden, ["a", "c"]);
+        assert_eq!(cfg.light_layout().unwrap().board.hidden, ["a", "c"]);
         // a whole-layout write that only takes an entry off keeps them too
         let edit = LayoutEdit {
             hidden: vec!["a".into()],
@@ -1010,7 +1051,7 @@ mod edit_tests {
 
     fn fingerprint_of(path: &Path) -> String {
         let cfg = config::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        of_rest(&cfg.rest).unwrap().fingerprint()
+        cfg.light_layout().unwrap().fingerprint()
     }
 
     fn hiding(ids: &[&str]) -> LayoutEdit {
@@ -1097,7 +1138,7 @@ mod edit_tests {
         setter.join().unwrap();
         let cfg = config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(cfg.board.tls_port, 8039, "the last settings write is kept");
-        let l = of_rest(&cfg.rest).unwrap();
+        let l = cfg.light_layout().unwrap();
         let hidden = l.entries().iter().filter(|e| e.hidden).count();
         assert_eq!(hidden, 40, "every hide is kept");
     }

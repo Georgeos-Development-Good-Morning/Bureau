@@ -15,8 +15,6 @@ use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
 use crate::telemetry::{FeedsGuard, Telemetry};
 
-/// A failing network feed waits longer each time, up to this.
-pub const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 /// A feed that stalled is made again after this pause.
 pub const RESTART_PAUSE: Duration = Duration::from_secs(5);
 
@@ -42,12 +40,10 @@ impl std::fmt::Debug for Outgoing {
 pub struct Policy {
     /// Seconds between rounds.
     pub period: Duration,
-    /// One `read` (and `after`) may take this long; a feed that takes longer is restarted.
+    /// One round may take this long; a feed that takes longer is restarted.
     pub timeout: Duration,
     /// Send every reading (the board ages it); false: only one that changed.
     pub always: bool,
-    /// A failed read waits longer each time (network integrations).
-    pub backoff: bool,
     /// The period runs from a round's start, not its end (the heartbeat).
     pub steady: bool,
     /// While the board's screen is dark: at least this long between rounds, and one at once when
@@ -66,7 +62,6 @@ impl Policy {
             period,
             timeout: Duration::from_secs(5),
             always: false,
-            backoff: false,
             steady: false,
             dark: None,
             internet: false,
@@ -74,52 +69,89 @@ impl Policy {
     }
 }
 
+/// What the runner tells a feed about the round it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Round {
+    /// The board's screen is lit (a feed may hold back what is only worth sending when someone
+    /// can see it).
+    pub lit: bool,
+    /// Why this reading must be sent even if it equals the last.
+    pub again: Again,
+}
+
+impl Default for Round {
+    fn default() -> Self {
+        Self {
+            lit: true,
+            again: Again::No,
+        }
+    }
+}
+
+/// Why a round's reading goes even if it equals the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Again {
+    #[default]
+    No,
+    /// An action asked for a refresh: a feed that holds back readings of its own forgets what
+    /// it held back.
+    Asked,
+    /// The board forgot what it was sent (PROTOCOL.md `forgot`): everything this feed sent goes
+    /// again, as after `welcome`, including what it holds back beyond its reading (the album
+    /// cover). It must not ask the internet for this: a source keeps its own cache and backoff.
+    Forgot,
+}
+
+/// What one round came to.
+#[derive(Debug, Default)]
+pub struct Reading {
+    /// The JSON message; None: nothing to send this round.
+    pub message: Option<Payload>,
+    /// Binary frames to send after it (a cover after `media`), whether or not a message went.
+    pub frames: Vec<Outgoing>,
+    /// The wait before the next round, when it depends on what was read (media: slower while
+    /// nothing plays). None: `policy().period`.
+    pub next: Option<Duration>,
+    /// Why this reading is not a good one, when it is not: a service that failed or refused the
+    /// key, while the feed keeps showing what it had. A short reason that carries no key, token
+    /// or address; the Status page shows it beside the last good reading, and the board gets the
+    /// reading as usual.
+    pub trouble: Option<String>,
+    /// A few words about the reading for the Status page ("Playing"), kept with each message
+    /// sent.
+    pub detail: Option<String>,
+}
+
+impl Reading {
+    /// A round that came to `message` (or nothing) and nothing else.
+    pub fn of(message: Option<Payload>) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
+}
+
 pub trait Feed: Send + 'static {
     /// The message type this feed sends.
     fn name(&self) -> &'static str;
+    /// What the Status page calls it.
+    fn label(&self) -> &'static str {
+        self.name()
+    }
     fn policy(&self) -> Policy;
     /// What this feed adds to `hello` (empty if it can't provide anything here).
     fn capabilities(&self) -> Vec<&'static str>;
     /// A session began: the board (maybe just restarted) has nothing yet. Must not block.
     fn begin(&mut self, _welcome: &Welcome) {}
-    /// Before every read: whether the board's screen is lit (a feed may hold back what is only
-    /// worth sending when someone can see it).
-    fn screen(&mut self, _on: bool) {}
-    /// This round's payload; `None` when there is nothing to send. Runs on a worker thread, so
-    /// it may block, up to `policy().timeout`.
-    fn read(&mut self) -> Result<Option<Payload>, String>;
-    /// After each round, whatever `read` said: more to send (a cover frame after `media`).
-    fn after(&mut self) -> Vec<Outgoing> {
-        Vec::new()
-    }
+    /// One round. Runs on a worker thread, so it may block, up to `policy().timeout`. Err: the
+    /// round failed (said on the Status page and in the log); the next one comes as before.
+    fn round(&mut self, round: &Round) -> Result<Reading, String>;
     /// This round's JSON message is on its way to the session (the runner has queued it). Called
-    /// only when `read` returned a payload that was sent, after `after`; a feed whose view of
-    /// "what the board has" must not run ahead of the message itself (the lyrics follow media)
-    /// publishes it here.
+    /// only when the round's message was sent, before its frames; a feed whose view of "what the
+    /// board has" must not run ahead of the message itself (the lyrics follow media) publishes
+    /// it here.
     fn sent(&mut self) {}
-    /// The wait before the next round, when it depends on what the feed last read (media: slower
-    /// while nothing plays). `None`: `policy().period`.
-    fn pace(&self) -> Option<Duration> {
-        None
-    }
-    /// Why the reading just sent is not a good one, when it is not: a service that failed or
-    /// refused the key, while the feed keeps showing what it had. A short reason that carries no
-    /// key, token or address. The Status page shows it as trouble beside the feed's last good
-    /// reading; the board gets the reading as usual. Asked after every successful read.
-    fn trouble(&self) -> Option<String> {
-        None
-    }
-    /// The next reading will be sent even if it equals the last (an action asked for a refresh):
-    /// a feed that holds back readings of its own must forget what it held back.
-    fn resend(&mut self) {}
-    /// The board forgot what it was sent (PROTOCOL.md `forgot`): everything this feed sent goes
-    /// again, as after `welcome`. The runner has dropped what it remembered of the last message
-    /// and calls this in place of `resend`. A feed that holds back more than its next reading
-    /// (the album cover) forgets that too; the default is `resend`. It must not ask the
-    /// internet: a source keeps its own cache and backoff.
-    fn forgot(&mut self) {
-        self.resend();
-    }
     /// What to send again when the board forgot (`forgot`) and this feed's `policy().internet`:
     /// `last`, the message it sent last, as it is now, from what it remembers and without
     /// asking the internet. The default is `last` itself; a feed whose message ages (departures
@@ -177,6 +209,7 @@ impl Turns {
 
 struct Entry {
     name: &'static str,
+    label: &'static str,
     caps: Vec<&'static str>,
     make: FeedSpec,
     first: Option<Box<dyn Feed>>,
@@ -210,6 +243,7 @@ impl FeedSet {
                 let feed = make();
                 Entry {
                     name: feed.name(),
+                    label: feed.label(),
                     caps: feed.capabilities(),
                     make,
                     first: Some(feed),
@@ -266,7 +300,7 @@ impl FeedSet {
     where
         F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
     {
-        let names: Vec<&str> = self.entries.iter().map(|e| e.name).collect();
+        let names: Vec<(&str, &str)> = self.entries.iter().map(|e| (e.name, e.label)).collect();
         let _listed = FeedsGuard::start(self.telemetry.clone(), &names);
         if self.entries.is_empty() {
             // Nothing to send on this computer: stay up until the session ends, so it doesn't
@@ -307,15 +341,6 @@ struct Signals {
     forgot: watch::Receiver<u32>,
 }
 
-/// The wait after `failures` failures in a row: doubling, never above `max(period, MAX_BACKOFF)`.
-pub fn backoff_delay(period: Duration, failures: u32) -> Duration {
-    let factor = 2u32.saturating_pow(failures.min(30));
-    period
-        .checked_mul(factor)
-        .unwrap_or(MAX_BACKOFF)
-        .min(MAX_BACKOFF.max(period))
-}
-
 async fn run_one<F>(
     entry: Entry,
     welcome: Welcome,
@@ -348,7 +373,7 @@ async fn run_one<F>(
             failed(PANICKED);
         }
     };
-    let mut again = false; // a feed made again waits a little first
+    let mut remade = false; // a feed made again waits a little first
     loop {
         // One pass of this loop is one life of the feed object. It starts when the feed has its
         // turn: a read that overran (in this session or the one before) still holds it, so a
@@ -366,10 +391,10 @@ async fn run_one<F>(
                 () = tx.closed() => return,
             }
         };
-        if again && !pause(&tx).await {
+        if remade && !pause(&tx).await {
             return;
         }
-        again = true;
+        remade = true;
         let made = caught(|| {
             let mut feed = first.take().unwrap_or_else(|| make());
             feed.begin(&welcome);
@@ -381,26 +406,23 @@ async fn run_one<F>(
             continue;
         };
         let mut last: Option<Payload> = None;
-        let mut failures: u32 = 0;
+        let mut again = Again::No;
+        // what the feed last said of its pace: a round that failed doesn't change it
+        let mut pace: Option<Duration> = None;
         loop {
             let started = Instant::now();
             let lit = *screen.borrow_and_update();
-            if caught(|| feed.screen(lit)).is_none() {
-                failed(PANICKED);
-                break;
-            }
+            let round = Round {
+                lit,
+                again: std::mem::take(&mut again),
+            };
             // The feed goes to a worker thread and comes back with its result, so a panic is
             // caught and a hang costs only this feed (which is then made again).
             let mut work = tokio::task::spawn_blocking(move || {
-                let read = catch_unwind(AssertUnwindSafe(|| feed.read()));
-                let extra = if read.is_ok() {
-                    catch_unwind(AssertUnwindSafe(|| feed.after())).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                (feed, read, extra, my_turn)
+                let read = catch_unwind(AssertUnwindSafe(|| feed.round(&round)));
+                (feed, read, my_turn)
             });
-            let (back, read, extra, turn_back) =
+            let (back, read, turn_back) =
                 match tokio::time::timeout(policy.timeout, &mut work).await {
                     Ok(Ok(done)) => done,
                     Ok(Err(e)) => {
@@ -416,24 +438,17 @@ async fn run_one<F>(
                     }
                 };
             (feed, my_turn) = (back, turn_back);
-            let Some(pace) = caught(|| feed.pace()) else {
-                failed(PANICKED);
-                break;
-            };
-            let mut delay = pace.unwrap_or(policy.period);
+            let mut frames = Vec::new();
             match read {
-                Ok(Ok(payload)) => {
-                    failures = 0;
-                    telemetry.read_now(name, payload.as_ref());
-                    match caught(|| feed.trouble()) {
-                        Some(Some(why)) => failed(&why),
-                        Some(None) => on_error(name, None),
-                        None => {
-                            failed(PANICKED);
-                            break;
-                        }
+                Ok(Ok(reading)) => {
+                    pace = reading.next;
+                    frames = reading.frames;
+                    telemetry.read_now(name, reading.message.is_some(), reading.detail);
+                    match reading.trouble {
+                        Some(why) => failed(&why),
+                        None => on_error(name, None),
                     }
-                    if let Some(map) = payload
+                    if let Some(map) = reading.message
                         && (policy.always || last.as_ref() != Some(&map))
                     {
                         last = Some(map.clone());
@@ -451,21 +466,15 @@ async fn run_one<F>(
                         }
                     }
                 }
-                Ok(Err(e)) => {
-                    if policy.backoff {
-                        failures += 1;
-                        delay = backoff_delay(policy.period, failures);
-                        failed(&format!("{e} (next try in {} s)", delay.as_secs()));
-                    } else {
-                        failed(&e);
-                    }
-                }
+                // A web source backs off itself (`Tries`) and reads Ok, with its trouble.
+                Ok(Err(e)) => failed(&e),
                 Err(_) => failed(PANICKED),
             }
+            let mut delay = pace.unwrap_or(policy.period);
             if let (false, Some(dark)) = (lit, policy.dark) {
                 delay = delay.max(dark);
             }
-            for out in extra {
+            for out in frames {
                 if tx.send(out).await.is_err() {
                     end(feed);
                     return;
@@ -481,7 +490,8 @@ async fn run_one<F>(
                     () = &mut next => break true,
                     () = refresh.notified() => {
                         last = None;
-                        break caught(|| feed.resend()).is_some();
+                        again = again.max_with(Again::Asked);
+                        break true;
                     }
                     Ok(()) = forgot.changed() => {
                         if policy.internet && let Some(was) = last.clone() {
@@ -496,7 +506,8 @@ async fn run_one<F>(
                             }
                         } else {
                             last = None;
-                            break caught(|| feed.forgot()).is_some();
+                            again = Again::Forgot;
+                            break true;
                         }
                     }
                     Ok(()) = screen.changed() => {
@@ -516,6 +527,17 @@ async fn run_one<F>(
                 failed(PANICKED);
                 break;
             }
+        }
+    }
+}
+
+impl Again {
+    /// The stronger of two reasons: forgetting asks more of a feed than a refresh.
+    fn max_with(self, other: Again) -> Again {
+        match (self, other) {
+            (Again::Forgot, _) | (_, Again::Forgot) => Again::Forgot,
+            (Again::Asked, _) | (_, Again::Asked) => Again::Asked,
+            _ => Again::No,
         }
     }
 }
@@ -611,7 +633,7 @@ mod tests {
         }
     }
 
-    /// What `read` does on its n-th call (1-based), counted per instance.
+    /// What a round reads on its n-th call (1-based), counted per instance.
     struct Script {
         name: &'static str,
         policy: Policy,
@@ -635,12 +657,13 @@ mod tests {
                 b.fetch_add(1, SeqCst);
             }
         }
-        fn read(&mut self) -> Result<Option<Payload>, String> {
+        fn round(&mut self, _round: &Round) -> Result<Reading, String> {
             self.calls += 1;
-            (self.step)(self.calls)
-        }
-        fn after(&mut self) -> Vec<Outgoing> {
-            self.frames.iter().cloned().map(Outgoing::Binary).collect()
+            Ok(Reading {
+                message: (self.step)(self.calls)?,
+                frames: self.frames.iter().cloned().map(Outgoing::Binary).collect(),
+                ..Reading::default()
+            })
         }
     }
 
@@ -699,17 +722,6 @@ mod tests {
         panic!("the condition never came true");
     }
 
-    #[test]
-    fn backoff_doubles_and_is_capped() {
-        let s = Duration::from_secs;
-        assert_eq!(backoff_delay(s(1), 1), s(2));
-        assert_eq!(backoff_delay(s(1), 2), s(4));
-        assert_eq!(backoff_delay(s(1), 10), s(900)); // 1024 capped
-        assert_eq!(backoff_delay(s(1), 99), s(900));
-        assert_eq!(backoff_delay(s(60), 1), s(120));
-        assert_eq!(backoff_delay(s(1000), 1), s(1000)); // never below the period
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_failing_feed_doesnt_stop_another_and_ends_with_the_session() {
         let (tx, mut rx) = mpsc::channel(8);
@@ -748,15 +760,16 @@ mod tests {
         fn capabilities(&self) -> Vec<&'static str> {
             vec![]
         }
-        fn read(&mut self) -> Result<Option<Payload>, String> {
+        fn round(&mut self, round: &Round) -> Result<Reading, String> {
             self.reads.fetch_add(1, SeqCst);
-            Ok(Some(map(json!({}))))
-        }
-        fn pace(&self) -> Option<Duration> {
-            Some(Duration::from_secs(10))
-        }
-        fn resend(&mut self) {
-            self.resends.fetch_add(1, SeqCst);
+            if round.again == Again::Asked {
+                self.resends.fetch_add(1, SeqCst);
+            }
+            Ok(Reading {
+                message: Some(map(json!({}))),
+                next: Some(Duration::from_secs(10)),
+                ..Reading::default()
+            })
         }
         fn end(&mut self) {
             self.ends.fetch_add(1, SeqCst);
@@ -802,7 +815,6 @@ mod tests {
     /// Sends what it was last told of the board's screen.
     struct Eyes {
         policy: Policy,
-        lit: Option<bool>,
     }
     impl Feed for Eyes {
         fn name(&self) -> &'static str {
@@ -814,15 +826,12 @@ mod tests {
         fn capabilities(&self) -> Vec<&'static str> {
             vec![]
         }
-        fn screen(&mut self, on: bool) {
-            self.lit = Some(on);
-        }
-        fn read(&mut self) -> Result<Option<Payload>, String> {
-            Ok(Some(map(json!({"lit": self.lit}))))
+        fn round(&mut self, round: &Round) -> Result<Reading, String> {
+            Ok(Reading::of(Some(map(json!({"lit": round.lit})))))
         }
     }
     fn eyes(policy: Policy) -> FeedSpec {
-        spec(move || Box::new(Eyes { policy, lit: None }))
+        spec(move || Box::new(Eyes { policy }))
     }
     fn rests_in_the_dark() -> Policy {
         Policy {
@@ -970,18 +979,14 @@ mod tests {
         fn capabilities(&self) -> Vec<&'static str> {
             vec![]
         }
-        fn read(&mut self) -> Result<Option<Payload>, String> {
+        fn round(&mut self, _round: &Round) -> Result<Reading, String> {
             self.calls += 1;
             self.log.lock().unwrap().push(format!("read{}", self.calls));
-            Ok(match self.calls {
+            Ok(Reading::of(match self.calls {
                 1 | 2 => Some(map(json!({"v": 1}))), // the second is unchanged: not sent
                 3 => Some(map(json!({"v": 2}))),
                 _ => None,
-            })
-        }
-        fn after(&mut self) -> Vec<Outgoing> {
-            self.log.lock().unwrap().push("after".into());
-            Vec::new()
+            }))
         }
         fn sent(&mut self) {
             self.log.lock().unwrap().push("sent".into());
@@ -1009,56 +1014,20 @@ mod tests {
         );
         soon(|| log.lock().unwrap().iter().any(|e| e == "read4")).await;
         let _ = rx.try_recv();
-        soon(|| log.lock().unwrap().len() >= 11).await;
+        soon(|| log.lock().unwrap().len() >= 7).await;
         drop(rx);
         task.await.unwrap();
         let log = log.lock().unwrap().clone();
         assert_eq!(
-            log[..11],
+            log[..7],
             [
-                "read1", "after", "sent", // sent
-                "read2", "after", // unchanged: not sent, so no `sent`
-                "read3", "after", "sent", // sent
-                "read4", "after", // nothing to send
+                "read1", "sent",  // sent
+                "read2", // unchanged: not sent, so no `sent`
+                "read3", "sent",  // sent
+                "read4", // nothing to send
                 "read5",
             ]
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failing_network_feed_backs_off() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let (log, on_error) = recorder();
-        let policy = Policy {
-            backoff: true,
-            ..always(1)
-        };
-        let set = FeedSet::new(vec![script("github", policy, |n| {
-            if n < 3 {
-                Err("503".into())
-            } else {
-                Ok(Some(map(json!({}))))
-            }
-        })]);
-        let t0 = Instant::now();
-        let task = tokio::spawn(set.run(welcome(), tx, on_error));
-        assert_eq!(kind(&rx.recv().await.unwrap()), "github");
-        let took = t0.elapsed();
-        assert!(
-            took >= Duration::from_secs(6) && took < Duration::from_secs(7),
-            "{took:?}"
-        );
-        let log = log.lock().unwrap().clone();
-        assert!(
-            log.contains(&"github: 503 (next try in 2 s)".to_string()),
-            "{log:?}"
-        );
-        assert!(
-            log.contains(&"github: 503 (next try in 4 s)".to_string()),
-            "{log:?}"
-        );
-        drop(rx);
-        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1119,13 +1088,15 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 vec![]
             }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
-                Ok(Some(map(json!({"kept": true}))))
-            }
-            fn trouble(&self) -> Option<String> {
-                self.0
-                    .load(SeqCst)
-                    .then(|| "the service refused the key".to_string())
+            fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+                Ok(Reading {
+                    message: Some(map(json!({"kept": true}))),
+                    trouble: self
+                        .0
+                        .load(SeqCst)
+                        .then(|| "the service refused the key".to_string()),
+                    ..Reading::default()
+                })
             }
         }
         let bad = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1183,18 +1154,16 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 vec![]
             }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
+            fn round(&mut self, round: &Round) -> Result<Reading, String> {
+                assert_eq!(round.again, Again::No, "an internet feed is not read again");
                 self.reads.fetch_add(1, SeqCst);
-                Ok(Some(map(json!({"age_s": 0}))))
+                Ok(Reading::of(Some(map(json!({"age_s": 0})))))
             }
             fn remembered(&mut self, last: &Payload) -> Payload {
                 let n = self.asked.fetch_add(1, SeqCst) + 1;
                 let mut now = last.clone();
                 now.insert("age_s".into(), (u64::from(n) * 60).into());
                 now
-            }
-            fn forgot(&mut self) {
-                panic!("an internet feed is not read again");
             }
         }
         let (tx, mut rx) = mpsc::channel(8);
@@ -1249,11 +1218,11 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 vec![]
             }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
-                Ok(Some(map(json!({"same": true}))))
-            }
-            fn forgot(&mut self) {
-                self.forgots.fetch_add(1, SeqCst);
+            fn round(&mut self, round: &Round) -> Result<Reading, String> {
+                if round.again == Again::Forgot {
+                    self.forgots.fetch_add(1, SeqCst);
+                }
+                Ok(Reading::of(Some(map(json!({"same": true})))))
             }
         }
         let (tx, mut rx) = mpsc::channel(8);
@@ -1449,21 +1418,11 @@ mod tests {
         fn begin(&mut self, _w: &Welcome) {
             self.at("begin");
         }
-        fn screen(&mut self, _on: bool) {
-            self.at("screen");
-        }
-        fn read(&mut self) -> Result<Option<Payload>, String> {
-            Ok(Some(map(json!({"first": self.first}))))
+        fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+            Ok(Reading::of(Some(map(json!({"first": self.first})))))
         }
         fn sent(&mut self) {
             self.at("sent");
-        }
-        fn pace(&self) -> Option<Duration> {
-            self.at("pace");
-            None
-        }
-        fn resend(&mut self) {
-            self.at("resend");
         }
         fn end(&mut self) {
             self.at("end");
@@ -1472,7 +1431,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_hook_that_panics_is_reported_and_the_feed_made_again() {
-        for hook in ["policy", "begin", "screen", "sent", "pace", "resend", "end"] {
+        // (a panic in a round: `a_panicking_feed_is_reported_and_carries_on`, the same feed goes on)
+        for hook in ["policy", "begin", "sent", "end"] {
             let made = Arc::new(AtomicU32::new(0));
             let refresher = Refresher::new();
             let set = FeedSet::with_refreshers(vec![(
@@ -1521,8 +1481,8 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 self.1.to_vec()
             }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
-                Ok(None)
+            fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+                Ok(Reading::default())
             }
         }
         let set = FeedSet::new(vec![

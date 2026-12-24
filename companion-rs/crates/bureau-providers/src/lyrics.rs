@@ -28,13 +28,13 @@ use std::time::{Duration, Instant};
 
 use bureau_core::atomic;
 use bureau_core::board_slots;
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use bureau_core::protocol::Welcome;
 use bureau_core::text::{clip_utf8, printable};
 use serde_json::{Value, json};
 
 use crate::media::MediaSent;
-use crate::web::{Backoff, Clock, WebError, WebGet};
+use crate::web::{Backoff, Clock, Failure, Tries, WebError, WebGet};
 
 pub const API: &str = "https://lrclib.net/api";
 /// No repo URL: it moves, and nothing personal.
@@ -560,7 +560,8 @@ pub struct Lyrics {
     enabled: bool,
     source: Box<dyn LyricsSource>,
     store: LyricsStore,
-    backoff: Mutex<Backoff>,
+    /// The lookups' retry cycle (LRCLIB takes no key: nothing is ever refused).
+    retry: Mutex<(Tries, Backoff)>,
     clock: Arc<dyn Clock>,
     /// A lookup is running: one at a time, whichever feed (session) asked.
     busy: AtomicBool,
@@ -586,7 +587,10 @@ impl Lyrics {
             enabled: config.enabled,
             source,
             store: LyricsStore::new(cache, clock.clone()),
-            backoff: Mutex::new(Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S)),
+            retry: Mutex::new((
+                Tries::new("Lyrics", "LRCLIB refused").quietly(),
+                Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S),
+            )),
             clock,
             busy: AtomicBool::new(false),
         }
@@ -598,11 +602,19 @@ impl Lyrics {
 
     /// False while backing off after an error, or while a lookup is running: do not start one.
     fn ready(&self) -> bool {
-        !self.busy.load(Ordering::SeqCst) && self.backoff().ready(self.clock.mono())
+        !self.busy.load(Ordering::SeqCst) && {
+            let retry = self.retry();
+            retry.0.due(&retry.1, self.clock.mono())
+        }
     }
 
-    fn backoff(&self) -> std::sync::MutexGuard<'_, Backoff> {
-        self.backoff.lock().unwrap_or_else(|e| e.into_inner())
+    fn retry(&self) -> std::sync::MutexGuard<'_, (Tries, Backoff)> {
+        self.retry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Why the last lookup failed (the Status page), while it is the last word.
+    pub fn trouble(&self) -> Option<String> {
+        self.retry().0.text()
     }
 
     /// What the cache knows of a track, or whether it may be asked for now. Never asks the network
@@ -628,18 +640,19 @@ impl Lyrics {
             return (false, None);
         }
         let _busy = Busy(&self.busy);
-        match self.source.find(track) {
-            Ok(lines) => {
-                self.backoff().success(self.clock.mono());
+        // network, bad JSON, a reply that is too big: not cached
+        let found = self.source.find(track).map_err(Failure::new);
+        let mono = self.clock.mono();
+        let found = {
+            let (tries, backoff) = &mut *self.retry();
+            tries.settle("lookups", backoff, mono, found)
+        };
+        match found {
+            Some(lines) => {
                 self.store.put(&track.key(), lines.clone());
                 (true, lines)
             }
-            Err(why) => {
-                // network, bad JSON, a reply that is too big: not cached
-                let delay = self.backoff().failure(self.clock.mono());
-                tracing::info!("lyrics lookup failed ({why}); next try in {delay:.0} s");
-                (false, None)
-            }
+            None => (false, None),
         }
     }
 }
@@ -722,6 +735,10 @@ impl Feed for LyricsFeed {
         "lyrics"
     }
 
+    fn label(&self) -> &'static str {
+        "Lyrics"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             steady: true,
@@ -743,7 +760,7 @@ impl Feed for LyricsFeed {
         self.resolved = false;
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
         let sent = self.sent.get();
         let track = sent.as_ref().and_then(|s| {
             let (title, artist) = (s.title.as_deref()?, s.artist.as_deref()?);
@@ -809,7 +826,14 @@ impl Feed for LyricsFeed {
         let mut payload = Payload::new();
         payload.insert("line".into(), line.into());
         payload.insert("next".into(), next.into());
-        Ok(Some(payload))
+        // A lookup's failure matters only while the track playing still waits for its lyrics: a
+        // track the cache knows, or silence, has no trouble of its own.
+        let waiting = self.key.is_some() && !self.resolved;
+        Ok(Reading {
+            message: Some(payload),
+            trouble: if waiting { self.lyrics.trouble() } else { None },
+            ..Reading::default()
+        })
     }
 }
 
@@ -1281,7 +1305,12 @@ no stamp here
             *self.offset.lock().unwrap() += secs;
         }
         fn read(&mut self) -> (String, String) {
-            let p = self.feed.read().unwrap().unwrap();
+            let p = self
+                .feed
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap();
             (
                 p["line"].as_str().unwrap().into(),
                 p["next"].as_str().unwrap().into(),
@@ -1459,15 +1488,24 @@ no stamp here
 
         let mut first = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
         say("A");
-        first.read().unwrap(); // A's lookup starts and waits at the gate
+        first
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap(); // A's lookup starts and waits at the gate
         wait(&mut || slow.asked.lock().unwrap().len() == 1);
         // A session restart makes a second feed over the same service, for another track: it
         // must wait for A's lookup, not start its own beside it.
         let mut second = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
         say("B");
         for _ in 0..5 {
-            second.read().unwrap();
-            first.read().unwrap();
+            second
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap();
+            first
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap();
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(slow.asked.lock().unwrap().as_slice(), ["A"]);
@@ -1475,17 +1513,42 @@ no stamp here
         // A finishes. Its words are not B's: the first feed drops them, then asks for B.
         open.send(()).unwrap();
         wait(&mut || lyrics.ready());
-        assert_eq!(line(first.read().unwrap()), "");
+        assert_eq!(
+            line(
+                first
+                    .round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap()
+            ),
+            ""
+        );
         wait(&mut || {
-            first.read().unwrap();
+            first
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap();
             slow.asked.lock().unwrap().len() == 2
         });
         open.send(()).unwrap();
-        wait(&mut || line(first.read().unwrap()) == "words of B");
+        wait(&mut || {
+            line(
+                first
+                    .round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap(),
+            ) == "words of B"
+        });
         assert_eq!(slow.asked.lock().unwrap().as_slice(), ["A", "B"]);
         assert_eq!(slow.most.load(Ordering::SeqCst), 1, "never two at once");
         // the second feed finds B in the cache and asks nobody
-        wait(&mut || line(second.read().unwrap()) == "words of B");
+        wait(&mut || {
+            line(
+                second
+                    .round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap(),
+            ) == "words of B"
+        });
         assert_eq!(slow.asked.lock().unwrap().len(), 2);
     }
 
@@ -1542,15 +1605,34 @@ no stamp here
             at: Instant::now(),
         }));
         let mut feed = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
-        let next = feed.read().unwrap().unwrap()["next"].clone();
-        assert_eq!(next, json!("x"), "the first read, in the backoff");
+        let reading = feed.round(&bureau_core::feed::Round::default()).unwrap();
+        assert_eq!(
+            reading.message.unwrap()["next"],
+            json!("x"),
+            "the first read, in the backoff"
+        );
+        assert!(
+            lyrics.trouble().is_some(),
+            "the other track's lookup failed"
+        );
+        assert_eq!(
+            reading.trouble, None,
+            "but the track playing has its lyrics"
+        );
         assert_eq!(src.calls.lock().unwrap().len(), calls, "nothing was asked");
 
         // The same while another lookup is running (the service is busy).
         let busy = Busy(&lyrics.busy);
         lyrics.busy.store(true, Ordering::SeqCst);
         let mut second = LyricsFeed::new(lyrics.clone(), sent, true);
-        assert_eq!(second.read().unwrap().unwrap()["next"], json!("x"));
+        assert_eq!(
+            second
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap()["next"],
+            json!("x")
+        );
         drop(busy);
     }
 
@@ -1572,7 +1654,9 @@ no stamp here
         }));
         let mut feed = LyricsFeed::new(lyrics, sent, true);
         let calls = || src.calls.lock().unwrap().len();
-        feed.read().unwrap();
+        feed.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap();
         for _ in 0..200 {
             if calls() == 1 {
                 break;
@@ -1581,13 +1665,23 @@ no stamp here
         }
         assert_eq!(calls(), 1);
         std::thread::sleep(Duration::from_millis(100));
-        feed.read().unwrap();
-        feed.read().unwrap();
+        feed.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap();
+        feed.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap();
         assert_eq!(calls(), 1, "backing off: no second lookup");
+        let waiting = feed.round(&bureau_core::feed::Round::default()).unwrap();
+        assert!(waiting.trouble.is_some(), "the track playing still waits");
         clock.advance(ERROR_RETRY_S + 1.0);
         *src.fail.lock().unwrap() = false;
         for _ in 0..200 {
-            let p = feed.read().unwrap().unwrap();
+            let p = feed
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap();
             if p["next"] == json!("x") {
                 return;
             }

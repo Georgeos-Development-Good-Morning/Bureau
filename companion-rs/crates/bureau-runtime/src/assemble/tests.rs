@@ -374,7 +374,9 @@ async fn the_board_reports_its_diag_for_board_info() {
     let path = bureau_core::board_info::diag_path(dir.path());
     let mut saved = None;
     for _ in 0..500 {
-        saved = bureau_core::board_info::read(&path);
+        saved = std::fs::read_to_string(&path).ok().and_then(|t| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok()
+        });
         if saved.is_some() {
             break;
         }

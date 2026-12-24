@@ -50,7 +50,6 @@ pub mod text;
 pub mod throttle;
 pub mod tls;
 pub mod update_fate;
-pub mod update_state;
 pub mod updates;
 pub mod web;
 

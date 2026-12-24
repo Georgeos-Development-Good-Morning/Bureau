@@ -781,9 +781,9 @@ fn a_bluetooth_light_in_a_group_is_driven_like_the_others() {
                 [[lights]]\nid = \"lamp\"\nname = \"Lamp\"\nkind = \"govee-ble\"\naddress = \"a4:c1:38:12:34:99\"\nsku = \"H6102\"\n\n\
                 [[light_groups]]\nid = \"both\"\nname = \"Both\"\nmembers = [\"strip\", \"lamp\"]\n";
     let cfg = bureau_core::config::parse(text).unwrap();
-    let (configs, skipped) = bureau_core::lights::lights(&cfg.rest);
+    let (configs, skipped) = cfg.lights();
     assert!(skipped.is_empty(), "{skipped:?}");
-    let layout = bureau_core::light_layout::of_rest(&cfg.rest).unwrap();
+    let layout = cfg.light_layout().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let ble = Arc::new(GoveeBle::with_timings(Arc::new(radio.clone()), FAST));
     let lights = Lights::with_layout(
@@ -813,6 +813,40 @@ fn a_bluetooth_light_in_a_group_is_driven_like_the_others() {
         lights.handle("both:off", &|| true),
         Err(ActionError::new("2 of 2 failed"))
     );
+}
+
+/// A tap, then a flash: the flash and the put-back are taps the light acknowledges, once each.
+#[test]
+fn a_tapped_bluetooth_light_flashes_and_is_put_back() {
+    use crate::lights::{ALERT_HOLD, ALERT_RGB};
+    let radio = Radio::new();
+    let c = strip("H6102");
+    let ble = Arc::new(kind(&radio, &c));
+    let lights = Lights::new(vec![c.clone()], vec![ble.clone()]);
+    let flash = || lights.alert(&["strip".into()], ALERT_RGB, ALERT_HOLD, &|_| {});
+    assert!(flash().is_empty(), "never heard: left alone");
+    assert_eq!(tap(&ble, &c, "rgb:0000ff"), Ok(()));
+    assert_eq!(tap(&ble, &c, "off"), Ok(()));
+    radio.sent.lock().unwrap().clear();
+    assert_eq!(flash(), ["strip"]);
+    assert_eq!(
+        radio.writes(),
+        [
+            power_frame(true),
+            color_frame(ALERT_RGB, H6102),
+            color_frame((0, 0, 255), H6102),
+            power_frame(false),
+        ]
+    );
+    let i = item(&ble, &c);
+    assert_eq!(
+        (i["on"].clone(), i["color"].clone()),
+        (false.into(), "#0000FF".into())
+    );
+    // out of range: the flash reaches nothing and puts nothing back
+    radio.reachable.store(false, Ordering::SeqCst);
+    radio.sent.lock().unwrap().clear();
+    assert!(flash().is_empty());
 }
 
 fn hex(f: &Frame) -> String {

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -387,18 +387,21 @@ impl InternetMonitor {
 /// Sends `internet` every 5 s while the board's screen is lit.
 pub struct InternetFeed {
     monitor: Arc<InternetMonitor>,
-    lit: bool,
 }
 
 impl InternetFeed {
     pub fn new(monitor: Arc<InternetMonitor>) -> Self {
-        Self { monitor, lit: true }
+        Self { monitor }
     }
 }
 
 impl Feed for InternetFeed {
     fn name(&self) -> &'static str {
         "internet"
+    }
+
+    fn label(&self) -> &'static str {
+        "Internet"
     }
 
     fn policy(&self) -> Policy {
@@ -414,13 +417,9 @@ impl Feed for InternetFeed {
         vec!["internet"]
     }
 
-    fn screen(&mut self, on: bool) {
-        self.lit = on;
-    }
-
-    fn read(&mut self) -> Result<Option<Payload>, String> {
+    fn round(&mut self, round: &Round) -> Result<Reading, String> {
         self.monitor.sample();
-        Ok(self.lit.then(|| self.monitor.payload()))
+        Ok(Reading::of(round.lit.then(|| self.monitor.payload())))
     }
 }
 

@@ -22,7 +22,6 @@ use serde_json::Value;
 
 use crate::boardhttp::BoardHttp;
 use crate::link::{BoardLink, LinkError, Who};
-use crate::protocol::Welcome;
 use crate::text::{printable, scrub};
 use crate::update_fate::Sighting;
 
@@ -128,6 +127,16 @@ pub enum Asked {
 }
 
 impl Asked {
+    /// The grant to send the image with: the board's, or none for a board from before the
+    /// question. None: the update does not go on.
+    pub fn grant(&self) -> Option<&str> {
+        match self {
+            Asked::Allowed(g) => Some(g),
+            Asked::Unsupported => Some(""),
+            _ => None,
+        }
+    }
+
     /// What to tell the person for the endings that stop an update (None for those that go on).
     pub fn problem(&self) -> Option<String> {
         Some(match self {
@@ -403,91 +412,23 @@ pub async fn post_image(
     }
 }
 
-/// One sign-in that takes the board from no one: `Err` when it could not be made (the text says
-/// why), else what the board answered.
-async fn hello_once_to(
-    link: &BoardLink,
-    who: &Who<'_>,
-) -> Result<Result<Welcome, LinkError>, String> {
-    // The credentials are read again for each attempt, as for every connection.
-    let (mut ws, creds) = link.connect().await.map_err(|e| e.to_string())?;
-    let said = BoardLink::hello_once(&mut ws, &creds, who).await;
-    let _ = futures_util::SinkExt::close(&mut ws).await;
-    Ok(said)
-}
-
-/// One look at the board after an install, for `update_fate`: a `hello` that takes the board from
-/// no one (`yield`), ending within `within`. `welcome` and `busy` both say which firmware runs and
-/// whether it is on trial (`busy` of an older firmware says nothing of it: `Mute`); a connection
-/// that can't be made, or breaks, is `Absent`. This changes nothing on the board.
-pub async fn look_at_board(
-    link: &BoardLink,
-    version: &str,
-    computer: &str,
-    within: Duration,
-) -> Sighting {
-    let who = Who {
-        version,
-        os: std::env::consts::OS,
-        computer,
-    };
-    let looked = tokio::time::timeout(within, hello_once_to(link, &who)).await;
+/// One look at the board after an install, for `update_fate` (`BoardLink::look`, within
+/// `within`). `welcome` and `busy` both say which firmware runs and whether it is on trial
+/// (`busy` of an older firmware says nothing of it: `Mute`); a connection that can't be made, or
+/// breaks, is `Absent`. This changes nothing on the board.
+pub async fn look_at_board(link: &BoardLink, who: &Who, within: Duration) -> Sighting {
     let running = |firmware: Option<String>, trial| match firmware {
         Some(firmware) if !firmware.is_empty() => Sighting::Running { firmware, trial },
         _ => Sighting::Mute,
     };
-    match looked {
-        Ok(Ok(Ok(w))) => running(w.firmware, w.trial),
-        Ok(Ok(Err(LinkError::Busy {
+    match link.look(who, within).await {
+        Ok(w) => running(w.firmware, w.trial),
+        Err(LinkError::Busy {
             firmware, trial, ..
-        }))) => running(firmware, trial),
+        }) => running(firmware, trial),
         // The board is up and turned the token away: it says nothing of its firmware.
-        Ok(Ok(Err(LinkError::Refused(_)))) => Sighting::Mute,
-        Ok(Ok(Err(_)) | Err(_)) | Err(_) => Sighting::Absent,
-    }
-}
-
-/// After an install: does the board come back, and on which firmware? Signs in with `hello`
-/// over the pinned connection until it is welcomed or `within` is up. `Ok(None)`: it came back
-/// but told no version. This changes nothing on the board; it is only a read of `welcome`.
-pub async fn board_firmware(
-    link: &BoardLink,
-    version: &str,
-    computer: &str,
-    within: Duration,
-    retry_every: Duration,
-) -> Result<Option<String>, String> {
-    let deadline = tokio::time::Instant::now() + within;
-    let who = Who {
-        version,
-        os: std::env::consts::OS,
-        computer,
-    };
-    let mut last: String;
-    loop {
-        let attempt = async {
-            match hello_once_to(link, &who).await? {
-                Ok(w) => Ok(w.firmware),
-                // Another companion has it: the token works and the board is up, but this
-                // says nothing about the firmware.
-                Err(LinkError::Busy { .. }) => Ok(None),
-                Err(LinkError::Refused(code)) => {
-                    Err(format!("the board refused the sign-in: {code}"))
-                }
-                Err(e) => Err(e.to_string()),
-            }
-        };
-        // The whole attempt (connect, send, wait, close) ends at the deadline: a board that
-        // keeps pinging and never answers must not hold this longer than `within`.
-        match tokio::time::timeout_at(deadline, attempt).await {
-            Ok(Ok(found)) => return Ok(found),
-            Ok(Err(e)) => last = e,
-            Err(_) => return Err("the board did not answer in time".to_string()),
-        }
-        if tokio::time::Instant::now() + retry_every >= deadline {
-            return Err(last);
-        }
-        tokio::time::sleep(retry_every).await;
+        Err(LinkError::Refused(_)) => Sighting::Mute,
+        Err(_) => Sighting::Absent,
     }
 }
 
@@ -983,83 +924,55 @@ mod tests {
         .await
     }
 
-    #[tokio::test]
-    async fn after_an_install_the_board_says_which_firmware_it_runs() {
-        let server = welcoming(Some("0.3.18")).await;
-        let got = board_firmware(
-            &BoardLink::with_credentials("127.0.0.1", server.port, creds("test")),
-            "0.3.0",
-            "PC",
-            Duration::from_secs(5),
-            Duration::from_millis(50),
-        )
-        .await;
-        assert_eq!(got, Ok(Some("0.3.18".into())));
-        let server = welcoming(None).await;
-        let got = board_firmware(
-            &BoardLink::with_credentials("127.0.0.1", server.port, creds("test")),
-            "0.3.0",
-            "PC",
-            Duration::from_secs(5),
-            Duration::from_millis(50),
-        )
-        .await;
-        assert_eq!(got, Ok(None));
+    fn who() -> Who {
+        Who {
+            computer: "PC".into(),
+            version: "0.3.0".into(),
+            os: "linux".into(),
+        }
     }
 
     #[tokio::test]
-    async fn a_board_that_pings_and_never_answers_is_given_up_on_at_the_deadline() {
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::Message as Ws;
-        let server = crate::testing::tls_server("test", |conn| async move {
-            let Ok(mut ws) = tokio_tungstenite::accept_async(conn).await else {
-                return;
-            };
-            let Some(Ok(Ws::Text(_))) = ws.next().await else {
-                return;
-            };
-            // Each ping restarts the 5 s wait for a frame, so only the deadline can end this.
-            loop {
-                if ws.send(Ws::Ping(Vec::new().into())).await.is_err() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+    async fn after_an_install_a_look_says_which_firmware_the_board_runs() {
+        let server = welcoming(Some("0.3.18")).await;
+        let link = BoardLink::with_credentials("127.0.0.1", server.port, creds("test"));
+        assert_eq!(
+            look_at_board(&link, &who(), Duration::from_secs(5)).await,
+            Sighting::Running {
+                firmware: "0.3.18".into(),
+                trial: None
             }
-        })
-        .await;
-        let started = std::time::Instant::now();
-        let got = board_firmware(
-            &BoardLink::with_credentials("127.0.0.1", server.port, creds("test")),
-            "0.3.0",
-            "PC",
-            Duration::from_millis(800),
-            Duration::from_millis(100),
-        )
-        .await;
-        assert!(got.is_err(), "{got:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(4),
-            "{:?}",
-            started.elapsed()
+        );
+        let server = welcoming(None).await;
+        let link = BoardLink::with_credentials("127.0.0.1", server.port, creds("test"));
+        assert_eq!(
+            look_at_board(&link, &who(), Duration::from_secs(5)).await,
+            Sighting::Mute,
+            "up, but saying no firmware"
         );
     }
 
     #[tokio::test]
-    async fn a_board_that_never_comes_back_is_reported_after_the_time_given() {
+    async fn a_board_that_is_not_there_is_absent_within_the_time_given() {
         let port = {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
         let started = std::time::Instant::now();
-        let got = board_firmware(
-            &BoardLink::with_credentials("127.0.0.1", port, creds("test")),
-            "0.3.0",
-            "PC",
-            Duration::from_millis(400),
-            Duration::from_millis(100),
-        )
-        .await;
-        assert!(got.is_err());
+        let link = BoardLink::with_credentials("127.0.0.1", port, creds("test"));
+        assert_eq!(
+            look_at_board(&link, &who(), Duration::from_millis(400)).await,
+            Sighting::Absent
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_an_allowed_or_an_older_board_gives_a_grant() {
+        assert_eq!(Asked::Allowed("g1".into()).grant(), Some("g1"));
+        assert_eq!(Asked::Unsupported.grant(), Some(""));
+        for stop in [Asked::Denied, Asked::Timeout, Asked::Cancelled] {
+            assert_eq!(stop.grant(), None);
+        }
     }
 }

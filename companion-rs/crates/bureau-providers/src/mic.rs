@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bureau_core::actions::ActionError;
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use serde_json::Value;
 
 /// The microphone would not be muted or unmuted.
@@ -84,6 +84,10 @@ impl Feed for MicFeed {
         "mic"
     }
 
+    fn label(&self) -> &'static str {
+        "Microphone"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             dark: Some(Duration::from_secs(10)),
@@ -95,11 +99,11 @@ impl Feed for MicFeed {
         vec![] // the key is a shortcut; the board marks it when this message comes
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
         let mut data = Payload::new();
         let muted = muted(&*self.mics).map_or(Value::Null, Value::Bool);
         data.insert("muted".into(), muted);
-        Ok(Some(data))
+        Ok(Reading::of(Some(data)))
     }
 }
 
@@ -234,7 +238,8 @@ mod tests {
     fn the_feed_says_muted_or_nothing() {
         let read = |state: &[Option<bool>]| {
             MicFeed::new(Arc::new(Fake::of(state)))
-                .read()
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
                 .unwrap()
                 .unwrap()["muted"]
                 .clone()

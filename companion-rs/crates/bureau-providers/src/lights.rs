@@ -21,9 +21,10 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value};
 
-use crate::govee::{GoveeLan, Hue, Ports};
+use crate::govee::{GoveeLan, Ports, Status};
 use crate::govee_cloud::SceneCloud;
 use crate::light_reading::{Description, Link, Reading, group_state};
+use crate::light_state::Borrow;
 
 /// Orange: an agent session needs you...
 pub const ALERT_RGB: (u8, u8, u8) = (255, 110, 0);
@@ -31,35 +32,6 @@ pub const ALERT_RGB: (u8, u8, u8) = (255, 110, 0);
 pub const ALERT_HOLD: Duration = Duration::from_secs(5);
 /// Red: the Claude plan's current session is nearly used up.
 pub const USAGE_RGB: (u8, u8, u8) = (255, 0, 0);
-
-/// What an alert has to put back on a light it borrowed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Restore {
-    pub on: bool,
-    pub hue: Hue,
-}
-
-/// What the person asked of a light while a flash had it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Since {
-    Nothing,
-    /// On, or a brightness: it gets its own colour back and stays on.
-    WantedOn,
-    /// Off: it gets its own colour back, or it would come on in the alert's, and is off again.
-    WantedOff,
-    /// A toggle (its outcome is the light's to know), a colour or a scene: hands off.
-    Theirs,
-}
-
-impl Since {
-    fn then(self, req: &Request) -> Self {
-        match req.tap {
-            Some(Tap::On | Tap::Bri(_)) if self != Since::Theirs => Since::WantedOn,
-            Some(Tap::Off) if self != Since::Theirs => Since::WantedOff,
-            _ => Since::Theirs,
-        }
-    }
-}
 
 pub use bureau_core::lights::MISSING_SETTINGS;
 
@@ -91,18 +63,58 @@ pub trait LightKind: Send + Sync {
     /// Do it. Blocking work belongs here: the lights' action handler calls it on a worker thread.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError>;
 
-    // Borrowing a light's colour for an alert: only for kinds that can put it back.
-
-    /// Its state if it is known well enough to be restored (found, fresh, and a colour or a
-    /// white). None: leave this light alone.
-    fn colour_state(&self, _c: &LightConfig, _now: Instant) -> Option<Restore> {
+    /// Why something this kind fetches for its lights (Govee's scene lists) is failing, for the
+    /// Status page.
+    fn trouble(&self) -> Option<String> {
         None
     }
 
-    fn switch(&self, _c: &LightConfig, _on: bool) {}
+    // Borrowing a light for a flash: its colour is an ordinary `tap`, and so is putting it back.
 
-    /// Show this colour or white.
-    fn show(&self, _c: &LightConfig, _hue: Hue) {}
+    /// Its state, if it is known well enough to be put back after a flash (found, fresh; what a
+    /// tap just before asked counts). None: a flash leaves this light alone.
+    fn restorable(&self, _c: &LightConfig, _now: Instant) -> Option<Status> {
+        None
+    }
+
+    /// Turns the light the flash's colour. A kind whose taps can hold a shared radio for long
+    /// (Bluetooth) keeps this one short, so the board's own taps aren't kept waiting.
+    fn flash(&self, c: &LightConfig, rgb: (u8, u8, u8)) -> Result<(), ActionError> {
+        self.tap(c, &tap_request(Tap::Rgb(rgb.0, rgb.1, rgb.2)))
+    }
+
+    /// Gives the light back after a flash: these taps (`Borrow::put_back`), in order, while
+    /// `ours()` (the person has not tapped the light since the put-back began). A kind with a
+    /// turn per light asks `ours()` while it holds the turn, so a tap of the board's that comes
+    /// meanwhile runs after the put-back and stands. `sleep` is the flash's own clock, for a
+    /// kind that has to say it again.
+    fn put_back(
+        &self,
+        c: &LightConfig,
+        taps: &[Tap],
+        _sleep: &dyn Fn(Duration),
+        ours: &dyn Fn() -> bool,
+    ) -> Result<(), ActionError> {
+        for tap in taps {
+            if !ours() {
+                return Ok(());
+            }
+            self.tap(c, &tap_request(*tap))?;
+        }
+        Ok(())
+    }
+}
+
+/// A put-back that failed is tried once more, this long after.
+pub const PUT_BACK_RETRY: Duration = Duration::from_secs(1);
+
+/// A tap as the board would have asked for it.
+pub fn tap_request(tap: Tap) -> Request {
+    Request {
+        tap: Some(tap),
+        scene: None,
+        visible: None,
+    }
 }
 
 /// A kind this build can't reach: Bluetooth lights (M4) and Apple Home (M3).
@@ -283,8 +295,11 @@ pub struct Lights {
     /// lock itself is only taken to read or to swap, never across the file write. (Not a
     /// throttle: how many writes the board may cause is the lights integration's allowance.)
     edit_gate: Mutex<()>,
-    /// The lights a flash has borrowed, and what the person asked of each since.
-    borrowed: Mutex<HashMap<String, Since>>,
+    /// The lights a flash has borrowed: what each was, and what the person asked of it since.
+    borrowed: Mutex<HashMap<String, Borrow>>,
+    /// Lights a flash couldn't put back: what each is to be put back to by the next flash (whose
+    /// own reading of the light would be the alert's colour), until the board taps it.
+    unreturned: Mutex<HashMap<String, Borrow>>,
     /// The board can name any id: a flood of unknown ones must not fill the log.
     warnings: WarnBudget,
 }
@@ -363,6 +378,7 @@ impl Lights {
             config_path,
             edit_gate: Mutex::new(()),
             borrowed: Mutex::default(),
+            unreturned: Mutex::default(),
             warnings: WarnBudget::default(),
         }
     }
@@ -653,18 +669,24 @@ impl Lights {
         light: &LightConfig,
         req: &Request,
     ) -> Result<(), ActionError> {
-        let note = |since: &dyn Fn(Since) -> Since| {
-            let mut borrowed = self.borrowed.lock().unwrap_or_else(|e| e.into_inner());
-            borrowed.get_mut(&light.id).map(|s| {
-                let before = *s;
-                *s = since(before);
-                before
-            })
-        };
-        let before = note(&|s| s.then(req));
+        let borrowed = || self.borrowed.lock().unwrap_or_else(|e| e.into_inner());
+        let before = borrowed().get_mut(&light.id).map(|b| {
+            let before = *b;
+            b.tapped(req.tap);
+            before
+        });
         let done = kind.tap(light, req);
-        if let (Err(_), Some(before)) = (&done, before) {
-            note(&|_| before); // nothing came of it
+        if let (Err(_), Some(before)) = (&done, before)
+            && let Some(b) = borrowed().get_mut(&light.id)
+        {
+            *b = before; // nothing came of it
+        }
+        if done.is_ok() {
+            // what the person asked for is what it is now
+            self.unreturned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&light.id);
         }
         done
     }
@@ -784,62 +806,107 @@ impl Lights {
 }
 
 impl Lights {
+    /// The first kind's trouble (`LightKind::trouble`), if any.
+    pub fn trouble(&self) -> Option<String> {
+        self.kinds.iter().find_map(|k| k.trouble())
+    }
+
     /// Turns these lights `rgb` for `hold`, then puts each back: its own colour or white
-    /// temperature, and off again if it was off (brightness untouched). Blocking, `hold` and a
-    /// bit. A light whose state or colour isn't known (not answering, an Apple light) is left
-    /// alone: it couldn't be put back. A tap made meanwhile is not undone (`Since`). Returns the
-    /// ids that changed.
+    /// temperature, and off again if it was off (brightness untouched). Both are ordinary taps
+    /// (`LightKind::flash`, `LightKind::put_back`; a light that is off is woken by its colour),
+    /// to every light at once. Blocking, `hold` and a bit (over Bluetooth, a write can take
+    /// seconds). A light whose state or colour isn't known (not answering, a scene, an Apple
+    /// light) is left alone: it couldn't be put back. Every light the flash was sent to is put
+    /// back, also one whose flash tap failed (part of it may have been written); a failed
+    /// put-back is tried once more, and one still failing keeps its borrow for the next flash, so
+    /// that one puts back the light's own colour, not this one. A tap made meanwhile is not
+    /// undone, and one made during the put-back ends it (`Borrow`). Returns the ids that changed.
     pub fn alert(
         &self,
         ids: &[String],
         rgb: (u8, u8, u8),
         hold: Duration,
-        sleep: &dyn Fn(Duration),
+        sleep: &(dyn Fn(Duration) + Sync),
     ) -> Vec<String> {
         let now = Instant::now();
-        let mut go: Vec<(&Arc<dyn LightKind>, &LightConfig, Restore)> = Vec::new();
+        let borrowed = || self.borrowed.lock().unwrap_or_else(|e| e.into_inner());
+        let unreturned = || self.unreturned.lock().unwrap_or_else(|e| e.into_inner());
+        let mut go: Vec<(&Arc<dyn LightKind>, &LightConfig)> = Vec::new();
         for id in ids {
-            if go.iter().any(|(_, l, _)| &l.id == id) {
+            if go.iter().any(|(_, l)| &l.id == id) {
                 continue;
             }
             let Some(light) = self.lights.iter().find(|l| &l.id == id) else {
                 continue;
             };
-            if let Some(kind) = self.kind_of(light)
-                && let Some(st) = kind.colour_state(light, now)
-            {
-                go.push((kind, light, st));
+            let Some(kind) = self.kind_of(light) else {
+                continue;
+            };
+            let Some(now_is) = kind.restorable(light, now) else {
+                continue;
+            };
+            // Not put back last time: it reads as the alert's colour, but is to go back to its own.
+            let before = unreturned()
+                .remove(&light.id)
+                .or_else(|| Borrow::of(now_is));
+            if let Some(b) = before {
+                borrowed().insert(light.id.clone(), b);
+                go.push((kind, light));
             }
         }
-        let borrowed = || self.borrowed.lock().unwrap_or_else(|e| e.into_inner());
-        borrowed().extend(go.iter().map(|(_, l, _)| (l.id.clone(), Since::Nothing)));
-        let put_back = || {
-            for (kind, light, st) in &go {
-                let off = match borrowed().get(&light.id) {
-                    Some(Since::Theirs) => continue,
-                    Some(Since::WantedOn) => false,
-                    Some(Since::WantedOff) => true,
-                    Some(Since::Nothing) | None => !st.on,
-                };
-                kind.show(light, st.hue);
-                if off {
-                    kind.switch(light, false);
+        if go.is_empty() {
+            return Vec::new();
+        }
+        let lit = each(&go, |kind, light| kind.flash(light, rgb).is_ok());
+        let done: Vec<String> = go
+            .iter()
+            .zip(&lit)
+            .filter(|(_, lit)| **lit == Some(true))
+            .map(|((_, l), _)| l.id.clone())
+            .collect();
+        if !done.is_empty() {
+            sleep(hold);
+        }
+        // Every light the flash was sent to is put back, also one whose tap failed: part of it
+        // may have been written.
+        each(&go, |kind, light| {
+            let Some(start) = borrowed().get(&light.id).copied() else {
+                return;
+            };
+            let ours = || borrowed().get(&light.id) == Some(&start);
+            let taps = start.put_back();
+            let mut put = kind.put_back(light, &taps, sleep, &ours);
+            if put.is_err() && ours() {
+                sleep(PUT_BACK_RETRY);
+                put = kind.put_back(light, &taps, sleep, &ours);
+            }
+            let left = borrowed().remove(&light.id);
+            if let Err(e) = put {
+                // Only ids from the user's own config.toml.
+                tracing::warn!("light {} wasn't put back after a flash: {e}", light.id);
+                if left == Some(start) {
+                    unreturned().insert(light.id.clone(), start);
                 }
             }
-        };
-        for (kind, light, st) in &go {
-            if !st.on {
-                kind.switch(light, true);
-            }
-            kind.show(light, Hue::Color(rgb.0, rgb.1, rgb.2));
-        }
-        sleep(hold);
-        put_back();
-        sleep(Duration::from_secs(1));
-        put_back(); // once more: Govee drops a UDP command now and then
-        borrowed().retain(|id, _| !go.iter().any(|(_, l, _)| &l.id == id));
-        go.iter().map(|(_, l, _)| l.id.clone()).collect()
+        });
+        done
     }
+}
+
+/// `work` on every light at once (each blocking, as long as its kind takes), in order. None: that
+/// worker panicked.
+fn each<T: Send>(
+    go: &[(&Arc<dyn LightKind>, &LightConfig)],
+    work: impl Fn(&Arc<dyn LightKind>, &LightConfig) -> T + Sync,
+) -> Vec<Option<T>> {
+    std::thread::scope(|scope| {
+        let work = &work;
+        let workers: Vec<_> = go
+            .iter()
+            .map(|(kind, light)| scope.spawn(move || work(kind, light)))
+            .collect();
+        workers.into_iter().map(|w| w.join().ok()).collect()
+    })
 }
 
 /// The lights' state, sent when it changes; at once after a tap, through
@@ -859,6 +926,10 @@ impl bureau_core::feed::Feed for LightsFeed {
         "lights"
     }
 
+    fn label(&self) -> &'static str {
+        "Lights"
+    }
+
     fn policy(&self) -> bureau_core::feed::Policy {
         bureau_core::feed::Policy::new(std::time::Duration::from_secs(1))
     }
@@ -876,14 +947,22 @@ impl bureau_core::feed::Feed for LightsFeed {
         self.lights.start();
     }
 
-    fn read(&mut self) -> Result<Option<bureau_core::feed::Payload>, String> {
-        Ok(Some(self.lights.payload()))
+    fn round(
+        &mut self,
+        _round: &bureau_core::feed::Round,
+    ) -> Result<bureau_core::feed::Reading, String> {
+        Ok(bureau_core::feed::Reading {
+            message: Some(self.lights.payload()),
+            trouble: self.lights.trouble(),
+            ..Default::default()
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::govee::Hue;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -1099,11 +1178,19 @@ mod tests {
         assert_eq!(*probe.taps.lock().unwrap(), ["tv Some(Bri(30))"]);
     }
 
-    /// A kind that is told what to show, and knows each light's colour.
+    type Then = Box<dyn FnOnce() + Send>;
+
+    /// A kind that records its taps, and knows each light's state.
     #[derive(Default)]
     struct Borrowed {
-        known: std::collections::HashMap<&'static str, Restore>,
+        known: std::collections::HashMap<&'static str, Status>,
         log: Mutex<Vec<String>>,
+        /// Taps (as logged) that fail, each once.
+        fails: Mutex<Vec<String>>,
+        /// Run once, right after this tap (as logged) is made.
+        during: Mutex<Option<(String, Then)>>,
+        /// What every light reads as, if set (instead of `known`).
+        reads: Mutex<Option<Status>>,
     }
     impl LightKind for Borrowed {
         fn kind(&self) -> &'static str {
@@ -1112,38 +1199,140 @@ mod tests {
         fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
             Description::default()
         }
-        fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
-            Ok(())
+        fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
+            let what = format!("{} {:?}", c.id, req.tap);
+            self.log.lock().unwrap().push(what.clone());
+            let hook = {
+                let mut d = self.during.lock().unwrap();
+                match d.as_ref() {
+                    Some((w, _)) if *w == what => d.take(),
+                    _ => None,
+                }
+            };
+            if let Some((_, then)) = hook {
+                then();
+            }
+            let mut fails = self.fails.lock().unwrap();
+            match fails.iter().position(|f| *f == what) {
+                Some(i) => {
+                    fails.remove(i);
+                    Err(ActionError::new("failed"))
+                }
+                None => Ok(()),
+            }
         }
-        fn colour_state(&self, c: &LightConfig, _now: Instant) -> Option<Restore> {
-            self.known.get(c.id.as_str()).copied()
+        fn restorable(&self, c: &LightConfig, _now: Instant) -> Option<Status> {
+            let reads = *self.reads.lock().unwrap();
+            reads.or_else(|| self.known.get(c.id.as_str()).copied())
         }
-        fn switch(&self, c: &LightConfig, on: bool) {
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("{} switch {on}", c.id));
-        }
-        fn show(&self, c: &LightConfig, hue: Hue) {
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("{} show {hue:?}", c.id));
+    }
+
+    /// A board tap made while the flash puts the light back wins: the put-back's next steps
+    /// are dropped.
+    #[test]
+    fn a_tap_made_during_the_put_back_stops_it() {
+        let kind = Arc::new(Borrowed {
+            known: [("lamp", status(false, Some(Hue::Kelvin(2700))))].into(),
+            ..Borrowed::default()
+        });
+        let l = Arc::new(Lights::new(
+            vec![cfg("lamp", "govee", "10.0.0.6")],
+            vec![kind.clone()],
+        ));
+        let board = Arc::downgrade(&l);
+        *kind.during.lock().unwrap() = Some((
+            "lamp Some(Kelvin(2700))".into(),
+            Box::new(move || {
+                let l = board.upgrade().unwrap();
+                assert_eq!(l.handle("lamp:rgb:00FF00", &|| true), Ok(()));
+            }),
+        ));
+        l.alert(&["lamp".into()], ALERT_RGB, ALERT_HOLD, &|_| {});
+        assert_eq!(
+            *kind.log.lock().unwrap(),
+            [
+                "lamp Some(Rgb(255, 110, 0))",
+                "lamp Some(Kelvin(2700))",
+                "lamp Some(Rgb(0, 255, 0))"
+            ],
+            "the board's green stands: no Off after it"
+        );
+    }
+
+    /// A flash tap that fails may have been written: the light is put back anyway, a failed
+    /// put-back is tried once more, and one that fails twice is remembered, so the next flash
+    /// puts back the light's own colour, not the alert's.
+    #[test]
+    fn a_failed_flash_or_put_back_still_puts_the_light_back() {
+        let kind = Arc::new(Borrowed {
+            known: [("desk", status(true, Some(Hue::Color(1, 2, 3))))].into(),
+            fails: Mutex::new(vec!["desk Some(Rgb(255, 110, 0))".into()]),
+            ..Borrowed::default()
+        });
+        let l = Lights::new(vec![cfg("desk", "govee", "10.0.0.5")], vec![kind.clone()]);
+        let slept = Mutex::new(Vec::new());
+        let sleep = |d: Duration| slept.lock().unwrap().push(d);
+        assert!(
+            l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep)
+                .is_empty()
+        );
+        assert_eq!(
+            *kind.log.lock().unwrap(),
+            ["desk Some(Rgb(255, 110, 0))", "desk Some(Rgb(1, 2, 3))"],
+            "the failed flash is put back"
+        );
+        assert!(
+            slept.lock().unwrap().is_empty(),
+            "no hold for a flash that failed"
+        );
+
+        // put-back fails, then is retried and works
+        kind.log.lock().unwrap().clear();
+        *kind.fails.lock().unwrap() = vec!["desk Some(Rgb(1, 2, 3))".into()];
+        assert_eq!(
+            l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep),
+            ["desk"]
+        );
+        assert_eq!(
+            *kind.log.lock().unwrap(),
+            [
+                "desk Some(Rgb(255, 110, 0))",
+                "desk Some(Rgb(1, 2, 3))",
+                "desk Some(Rgb(1, 2, 3))"
+            ]
+        );
+        assert_eq!(*slept.lock().unwrap(), [ALERT_HOLD, PUT_BACK_RETRY]);
+
+        // fails twice: the light now reads orange, but the next flash puts back its own colour
+        kind.log.lock().unwrap().clear();
+        *kind.fails.lock().unwrap() = vec!["desk Some(Rgb(1, 2, 3))".into(); 2];
+        l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep);
+        *kind.reads.lock().unwrap() = Some(status(true, Some(Hue::Color(255, 110, 0))));
+        kind.log.lock().unwrap().clear();
+        l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep);
+        assert_eq!(
+            *kind.log.lock().unwrap(),
+            ["desk Some(Rgb(255, 110, 0))", "desk Some(Rgb(1, 2, 3))"]
+        );
+    }
+
+    fn status(on: bool, hue: Option<Hue>) -> Status {
+        Status {
+            on,
+            brightness: 50,
+            hue,
         }
     }
 
     #[test]
-    fn an_alert_borrows_the_colour_and_puts_it_back_twice() {
-        let on = Restore {
-            on: true,
-            hue: Hue::Color(1, 2, 3),
-        };
-        let off = Restore {
-            on: false,
-            hue: Hue::Kelvin(2700),
-        };
+    fn an_alert_borrows_the_colour_with_taps_and_puts_it_back() {
         let kind = Arc::new(Borrowed {
-            known: [("desk", on), ("lamp", off)].into(),
+            known: [
+                ("desk", status(true, Some(Hue::Color(1, 2, 3)))),
+                ("lamp", status(false, Some(Hue::Kelvin(2700)))),
+                ("tv", status(true, None)), // a scene: it couldn't be put back
+            ]
+            .into(),
             ..Borrowed::default()
         });
         let l = Lights::new(
@@ -1151,61 +1340,55 @@ mod tests {
                 cfg("desk", "govee", "10.0.0.5"),
                 cfg("lamp", "govee", "10.0.0.6"),
                 cfg("lost", "govee", "10.0.0.7"), // not heard from: left alone
+                cfg("tv", "govee", "10.0.0.8"),
             ],
             vec![kind.clone()],
         );
         let slept = Mutex::new(Vec::new());
         let sleep = |d: Duration| slept.lock().unwrap().push(d);
-        let ids: Vec<String> = ["desk", "desk", "lamp", "lost", "nope"]
+        let ids: Vec<String> = ["desk", "desk", "lamp", "lost", "nope", "tv"]
             .map(String::from)
             .into();
         let done = l.alert(&ids, ALERT_RGB, ALERT_HOLD, &sleep);
         assert_eq!(done, ["desk", "lamp"]);
+        let of = |id: &str| -> Vec<String> {
+            let log = kind.log.lock().unwrap();
+            log.iter()
+                .filter(|t| t.starts_with(&format!("{id} ")))
+                .cloned()
+                .collect()
+        };
+        // the flash's colour is a tap (the kind wakes a light that is off), then its own back
         assert_eq!(
-            *kind.log.lock().unwrap(),
+            of("desk"),
+            ["desk Some(Rgb(255, 110, 0))", "desk Some(Rgb(1, 2, 3))"]
+        );
+        assert_eq!(
+            of("lamp"),
             [
-                "desk show Color(255, 110, 0)",
-                "lamp switch true",
-                "lamp show Color(255, 110, 0)",
-                // back to their own colour, and the lamp off again, twice
-                "desk show Color(1, 2, 3)",
-                "lamp show Kelvin(2700)",
-                "lamp switch false",
-                "desk show Color(1, 2, 3)",
-                "lamp show Kelvin(2700)",
-                "lamp switch false",
+                "lamp Some(Rgb(255, 110, 0))",
+                "lamp Some(Kelvin(2700))",
+                "lamp Some(Off)"
             ]
         );
-        assert_eq!(*slept.lock().unwrap(), [ALERT_HOLD, Duration::from_secs(1)]);
+        assert_eq!(*slept.lock().unwrap(), [ALERT_HOLD]);
+        assert!(l.borrowed.lock().unwrap().is_empty(), "given back");
     }
 
+    /// The person's taps go through `Lights` while the flash holds the light (the rules
+    /// themselves are `Borrow`'s, tested there).
     #[test]
     fn a_tap_made_during_an_alert_is_not_undone() {
-        let st = |on| Restore {
-            on,
-            hue: Hue::Color(1, 2, 3),
-        };
-        for (was_on, taps, put_back) in [
+        for (taps, put_back) in [
             (
-                true,
                 &["desk:off"][..],
-                &["desk show Color(1, 2, 3)", "desk switch false"][..],
+                &["desk Some(Rgb(1, 2, 3))", "desk Some(Off)"][..],
             ),
-            (
-                true,
-                &["desk:off", "desk:on"],
-                &["desk show Color(1, 2, 3)"],
-            ),
-            (true, &["desk:rgb:00FF00", "desk:off"], &[]),
-            (true, &["desk:toggle"], &[]),
-            (true, &["desk:rgb:00FF00"], &[]),
-            (true, &["desk:scene:s1"], &[]),
-            (true, &["desk:bri:20"], &["desk show Color(1, 2, 3)"]),
-            (false, &["desk:on"], &["desk show Color(1, 2, 3)"]),
-            (false, &["desk:bri:20"], &["desk show Color(1, 2, 3)"]),
+            (&["desk:rgb:00FF00"], &[]),
+            (&["desk:scene:s1"], &[]),
         ] {
             let kind = Arc::new(Borrowed {
-                known: [("desk", st(was_on))].into(),
+                known: [("desk", status(true, Some(Hue::Color(1, 2, 3))))].into(),
                 ..Borrowed::default()
             });
             let l = Lights::new(vec![cfg("desk", "govee", "10.0.0.5")], vec![kind.clone()]);
@@ -1218,8 +1401,7 @@ mod tests {
                 }
             };
             l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep);
-            let want = [put_back, put_back].concat();
-            assert_eq!(*kind.log.lock().unwrap(), want, "{taps:?}");
+            assert_eq!(*kind.log.lock().unwrap(), put_back, "{taps:?}");
             assert!(l.borrowed.lock().unwrap().is_empty(), "given back");
         }
     }
@@ -1280,7 +1462,11 @@ mod tests {
             vec![cfg("a", "govee", "10.0.0.5")],
             Arc::default(),
         )));
-        let read = feed.read().unwrap().unwrap();
+        let read = feed
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         assert_eq!(read["lights"][0]["id"], "a");
         assert_eq!(feed.name(), "lights");
     }
@@ -1416,8 +1602,8 @@ mod group_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), &text).unwrap();
         let cfg = bureau_core::config::parse(&text).unwrap();
-        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
-        let layout = light_layout::of_rest(&cfg.rest).unwrap();
+        let (configs, _) = cfg.lights();
+        let layout = cfg.light_layout().unwrap();
         let fake = Arc::new(fake);
         let lights = Lights::with_layout(
             configs,
@@ -1649,7 +1835,7 @@ mod group_tests {
             + "\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n";
         std::fs::write(w.dir.path().join("config.toml"), &text).unwrap();
         let cfg = bureau_core::config::parse(&text).unwrap();
-        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
+        let (configs, _) = cfg.lights();
         let l = Lights::with_layout(
             configs,
             vec![Arc::new(Fake::default())],
@@ -1794,8 +1980,8 @@ mod group_tests {
     fn a_light_the_build_cannot_use_leaves_its_group() {
         let text = "[[lights]]\nid = \"a\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n[[lights]]\nid = \"b\"\nkind = \"govee\"\n[[light_groups]]\nid = \"g\"\nmembers = [\"a\", \"b\"]\n";
         let cfg = bureau_core::config::parse(text).unwrap();
-        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
-        let layout = light_layout::of_rest(&cfg.rest).unwrap();
+        let (configs, _) = cfg.lights();
+        let layout = cfg.light_layout().unwrap();
         struct Strict(Fake);
         impl LightKind for Strict {
             fn kind(&self) -> &'static str {

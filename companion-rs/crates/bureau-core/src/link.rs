@@ -159,13 +159,17 @@ pub(crate) fn describe_busy(code: &str, by: &str) -> String {
 
 /// How long the board may take to answer `hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// A look closes politely, but waits no longer than this for the board's answer.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
-/// Who is asking, for a sign-in that only looks (`hello_once`).
-#[derive(Debug, Clone, Copy)]
-pub struct Who<'a> {
-    pub version: &'a str,
-    pub os: &'a str,
-    pub computer: &'a str,
+/// This companion, as it names itself to the board: in a `hello` that only looks
+/// (`BoardLink::look`) and in a `pair` (`pairing::request_token`). The programs make it once
+/// (`computer_name`, the version, `os_name`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub computer: String,
+    pub version: String,
+    pub os: String,
 }
 
 /// Where the token and certificate are read from, before every connection.
@@ -308,21 +312,56 @@ impl BoardLink {
         ))
     }
 
-    /// Signs in on `ws` without taking the board from anyone (`yield`, no capabilities) and
-    /// returns the welcome; the caller closes the socket. The board checks the token first, so
-    /// `Busy` still means the token is good (`bureau probe`, and the check after an update).
-    pub async fn hello_once(
+    /// One look at the board: connects (the credentials read again), signs in without taking
+    /// the board from anyone (`yield`, no capabilities) and closes, all of it within `within`.
+    /// This changes nothing on the board. The board checks the token first, so `Busy` still
+    /// means the token is good (`bureau probe`, and the looks after an update).
+    pub async fn look(&self, who: &Who, within: Duration) -> Result<Welcome, LinkError> {
+        self.look_then(who, within, || {}).await
+    }
+
+    /// `look`, calling `connected` once TLS and the WebSocket are up, before the sign-in: a
+    /// sign-in that then fails still tells that much (`bureau probe`).
+    pub async fn look_then(
+        &self,
+        who: &Who,
+        within: Duration,
+        connected: impl FnOnce(),
+    ) -> Result<Welcome, LinkError> {
+        let attempt = async {
+            let (mut ws, creds) = self.connect().await?;
+            connected();
+            let said = Self::hello_once(&mut ws, &creds, who).await;
+            if !matches!(&said, Err(LinkError::Closed | LinkError::Broken(_))) {
+                // Closing politely, but never waiting long for the board to answer.
+                let _ = tokio::time::timeout(CLOSE_WAIT, ws.close(None)).await;
+            }
+            said
+        };
+        // The whole attempt (connect, send, wait, close) ends then: a board that keeps pinging
+        // and never answers must not hold this longer.
+        tokio::time::timeout(within, attempt)
+            .await
+            .unwrap_or_else(|_| {
+                Err(LinkError::Lost(format!(
+                    "the board did not answer within {} s",
+                    within.as_secs_f64().ceil() as u64
+                )))
+            })
+    }
+
+    async fn hello_once(
         ws: &mut BoardSocket,
         creds: &Credentials,
-        who: &Who<'_>,
+        who: &Who,
     ) -> Result<Welcome, LinkError> {
         use futures_util::SinkExt;
         let token = creds.token.expose();
         let frame = hello(&Hello {
             token,
-            version: who.version,
-            os: who.os,
-            computer: who.computer,
+            version: &who.version,
+            os: &who.os,
+            computer: &who.computer,
             capabilities: &[],
             yield_: true,
         });
@@ -492,11 +531,13 @@ mod tests {
         }
     }
 
-    const WHO: Who<'static> = Who {
-        version: "0.0.0",
-        os: "linux",
-        computer: "test",
-    };
+    fn who() -> Who {
+        Who {
+            computer: "test".into(),
+            version: "0.0.0".into(),
+            os: "linux".into(),
+        }
+    }
 
     fn board(port: u16) -> BoardConfig {
         BoardConfig {
@@ -748,8 +789,53 @@ mod tests {
                 pin: fixture_cert("test"),
             },
         );
-        let (mut ws, creds) = link.connect().await?;
-        BoardLink::hello_once(&mut ws, &creds, &WHO).await
+        link.look(&who(), Duration::from_secs(10)).await
+    }
+
+    /// A look ends when it is told, however the board drags on (pings, never a word).
+    #[tokio::test]
+    async fn a_look_ends_within_its_time_whatever_the_board_does() {
+        let server = tls_server("test", |conn| async move {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(conn).await else {
+                return;
+            };
+            let Some(Ok(Ws::Text(_))) = ws.next().await else {
+                return;
+            };
+            // Each ping restarts the 5 s wait for a frame, so only the look's own time ends it.
+            while ws.send(Ws::Ping(Vec::new().into())).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let link = BoardLink::with_credentials("127.0.0.1", server.port, creds());
+        let started = std::time::Instant::now();
+        let got = link.look(&who(), Duration::from_millis(800)).await;
+        assert!(matches!(got, Err(LinkError::Lost(_))), "{got:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// `look_then` says TLS and the WebSocket were up even when the sign-in then fails; not
+    /// when the connection itself fails.
+    #[tokio::test]
+    async fn a_look_says_it_connected_before_the_sign_in() {
+        let s = answering(None).await;
+        let link = BoardLink::with_credentials("127.0.0.1", s.port, creds());
+        let mut up = false;
+        let got = link
+            .look_then(&who(), Duration::from_secs(10), || up = true)
+            .await;
+        assert!(got.is_err() && up, "{got:?}");
+        let other = BoardLink::with_credentials("127.0.0.1", s.port, {
+            let mut c = creds();
+            c.pin = fixture_cert("other");
+            c
+        });
+        let mut up = false;
+        let got = other
+            .look_then(&who(), Duration::from_secs(10), || up = true)
+            .await;
+        assert!(matches!(got, Err(LinkError::Certificate)) && !up, "{got:?}");
     }
 
     #[tokio::test]

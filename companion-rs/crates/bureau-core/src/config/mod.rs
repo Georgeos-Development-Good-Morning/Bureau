@@ -46,7 +46,8 @@ impl Default for BoardConfig {
 #[derive(Clone, PartialEq)]
 pub struct Config {
     pub board: BoardConfig,
-    pub rest: toml::Table,
+    /// Every table, `[board]` included; read only through the section readers below.
+    rest: toml::Table,
 }
 
 /// Only the section names: the tables hold command lines, URLs with keys and calendar links.
@@ -54,7 +55,7 @@ impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("board", &self.board)
-            .field("sections", &self.rest.keys().collect::<Vec<_>>())
+            .field("sections", &self.sections())
             .finish()
     }
 }
@@ -180,6 +181,22 @@ impl Config {
         crate::lights::lights(&self.rest)
     }
 
+    /// `[[light_groups]]` and `[light_board]` over the lights. `parse` refuses a file whose layout
+    /// can't be read, so this is Err only for a `Config` that is not from it.
+    pub fn light_layout(&self) -> Result<crate::light_layout::Layout, String> {
+        crate::light_layout::of_rest(&self.rest)
+    }
+
+    /// The tables written in the file, `[board]` included, in name order.
+    pub fn sections(&self) -> Vec<&str> {
+        self.rest.keys().map(String::as_str).collect()
+    }
+
+    /// Whether `[name]` (or `[[name]]`) is written, whatever it holds.
+    pub fn has_section(&self, name: &str) -> bool {
+        self.rest.contains_key(name)
+    }
+
     /// `[claude]`; off without the section.
     pub fn claude(&self, notes: &mut Vec<String>) -> claude::ClaudeSection {
         claude::read(&self.rest, notes)
@@ -204,9 +221,15 @@ impl Config {
     /// The `[[shortcuts]]` the board is given, in file order. `crate::shortcuts::read` also has
     /// the entries left out (the settings window shows them).
     pub fn shortcuts(&self, notes: &mut Vec<String>) -> Vec<crate::shortcuts::Shortcut> {
-        let entries = crate::shortcuts::read(&self.rest);
+        let entries = self.shortcut_entries();
         notes.extend(entries.iter().filter_map(|e| e.note.clone()));
         entries.into_iter().filter_map(|e| e.shortcut).collect()
+    }
+
+    /// Every `[[shortcuts]]` entry, with the note of each one left out (the settings window lists
+    /// them all).
+    pub fn shortcut_entries(&self) -> Vec<crate::shortcuts::Entry> {
+        crate::shortcuts::read(&self.rest)
     }
 
     /// Everything the section readers had to say about this file, in section order: the
@@ -217,7 +240,7 @@ impl Config {
         let (lights, skipped) = self.lights();
         notes.extend(skipped);
         notes.extend(crate::lights::usable(&lights).1);
-        if let Ok(layout) = crate::light_layout::of_rest(&self.rest) {
+        if let Ok(layout) = self.light_layout() {
             notes.extend(layout.notes());
         }
         self.github(&mut notes);
@@ -335,7 +358,7 @@ repo = "you/bureau"
             "claude",
             "updates",
         ] {
-            assert!(c.rest.contains_key(key), "{key} was dropped");
+            assert!(c.has_section(key), "{key} was dropped");
         }
     }
 

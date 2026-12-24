@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use bureau_core::command;
 use bureau_core::keyring::{CredentialStore, Keyring};
+use bureau_core::link::Who;
 use bureau_core::mdns::Found;
 use bureau_core::pairing::{PairError, is_code, request_token, save_pairing};
 use bureau_core::peek::peek_certificate;
@@ -35,9 +36,8 @@ pub struct Options<'a> {
     pub name: Option<&'a str>,
     pub cfg_host: &'a str,
     pub cfg_tls_port: u16,
-    pub version: &'a str,
-    pub os: &'a str,
-    pub computer: &'a str,
+    /// This companion; the board shows `--name` instead of its computer's name when given.
+    pub who: Who,
 }
 
 fn describe(b: &Found) -> String {
@@ -168,12 +168,11 @@ this computer and the board: pair from another network, or check the board's add
         con.say("the code is the six digits on the board's screen");
         return 2;
     }
-    let name = o.name.unwrap_or(o.computer);
-    let token = match request_token(
-        &host, tls_port, &pin, &code, name, o.version, o.os, PAIR_LIMIT,
-    )
-    .await
-    {
+    let who = Who {
+        computer: o.name.unwrap_or(&o.who.computer).to_string(),
+        ..o.who.clone()
+    };
+    let token = match request_token(&host, tls_port, &pin, &code, &who, PAIR_LIMIT).await {
         Ok(t) => t,
         Err(PairError::Refused { message, .. }) => {
             con.say(&format!("pairing failed: {message}"));
@@ -278,9 +277,11 @@ mod tests {
             name: None,
             cfg_host: "bureau.local",
             cfg_tls_port: port,
-            version: "0.3.0",
-            os: "windows",
-            computer: "LAPTOP",
+            who: Who {
+                computer: "LAPTOP".into(),
+                version: "0.3.0".into(),
+                os: "windows".into(),
+            },
         }
     }
 

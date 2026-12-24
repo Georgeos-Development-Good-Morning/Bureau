@@ -18,14 +18,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::board_slots;
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use serde_json::{Value, json};
 
 use crate::uptime::redact_url;
-use crate::web::{Backoff, Clock, Trouble, WebGet};
+use crate::web::{Backoff, Clock, Failure, Tries, WebGet};
 
 /// Rows on the board.
 pub const MAX_EVENTS: usize = 6;
@@ -322,7 +322,7 @@ pub struct Countdowns {
     /// doesn't throw away the others'. Every feed starts "due", so the first read fetches
     /// straight away.
     calendars: Mutex<Vec<Calendar>>,
-    trouble: Mutex<Trouble>,
+    tries: Mutex<Tries>,
 }
 
 impl Countdowns {
@@ -343,7 +343,8 @@ impl Countdowns {
             web,
             clock,
             calendars: Mutex::new(calendars),
-            trouble: Mutex::new(Trouble::new("the calendars were refused")),
+            // Never refused as a whole: each calendar's address is its own key (`fetch`).
+            tries: Mutex::new(Tries::new("Calendars", "the calendars were refused")),
         }
     }
 
@@ -356,7 +357,8 @@ impl Countdowns {
         }
     }
 
-    fn fetch(&self, url: &str) -> Result<String, String> {
+    /// A calendar its server refuses is failing like any other: the others still count.
+    fn fetch(&self, url: &str) -> Result<String, Failure> {
         let url = match url.get(..9) {
             Some(head) if head.eq_ignore_ascii_case("webcal://") => {
                 format!("https://{}", &url[9..])
@@ -366,21 +368,25 @@ impl Countdowns {
         let body = self
             .web
             .get(&url, &[], MAX_BYTES, FETCH_TIMEOUT)
-            .map_err(|e| e.to_string())?;
+            // Never the address (a secret): the service's status or ours.
+            .map_err(|e| Failure {
+                refused: false,
+                ..Failure::of(&e, &[&url])
+            })?;
         let body = String::from_utf8_lossy(&body).into_owned();
         if !is_calendar(&body) {
-            return Err("the answer is not a calendar".into());
+            return Err(Failure::new("the answer is not a calendar"));
         }
         Ok(body)
     }
 
-    fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
-        self.trouble.lock().unwrap_or_else(|e| e.into_inner())
+    fn tries(&self) -> std::sync::MutexGuard<'_, Tries> {
+        self.tries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Why a calendar could not be fetched on its last try (the events it had are still shown).
     pub fn failing(&self) -> Option<String> {
-        self.trouble().text()
+        self.tries().text()
     }
 
     /// Blocking (network, every half hour per feed). The `countdowns` payload for today.
@@ -393,31 +399,29 @@ impl Countdowns {
 
     pub fn read_on(&self, today: Date) -> Payload {
         let zone = self.clock.zone();
-        let mut calendars = self.calendars.lock().unwrap_or_else(|e| e.into_inner());
-        for (n, cal) in calendars.iter_mut().enumerate() {
-            if cal.backoff.ready(self.clock.mono()) {
-                match self.fetch(&cal.url) {
-                    Ok(body) => {
-                        cal.events = parse_ics(&body, today, &zone);
-                        cal.backoff.success(self.clock.mono());
-                        self.trouble().worked(&format!("calendar {}", n + 1));
-                    }
-                    Err(why) => {
-                        // Never the address (a secret): `why` is the service's status or ours.
-                        self.trouble().failing(&format!("calendar {}", n + 1), &why);
-                        // network, 404, not a calendar: keep what we had
-                        let delay = cal.backoff.failure(self.clock.mono());
-                        // The address is a secret; only its host goes in the log.
-                        tracing::warn!(
-                            "calendar feed {} ({}) failed: {why}; retrying in {delay:.0} s",
-                            n + 1,
-                            redact_url(&cal.url)
-                        );
-                    }
-                }
+        let calendars = || self.calendars.lock().unwrap_or_else(|e| e.into_inner());
+        let mono = self.clock.mono();
+        let due: Vec<(usize, String)> = {
+            let tries = self.tries();
+            calendars()
+                .iter()
+                .enumerate()
+                .filter(|(_, cal)| tries.due(&cal.backoff, mono))
+                .map(|(n, cal)| (n, cal.url.clone()))
+                .collect()
+        };
+        for (n, url) in due {
+            // network, 404, not a calendar: keep what we had. No lock is held across the request.
+            let read = self.fetch(&url).map(|body| parse_ics(&body, today, &zone));
+            let mut cals = calendars();
+            let cal = &mut cals[n];
+            // The part's name is only logged (the trouble is its text): the address is a secret,
+            // only its host goes in the log.
+            let part = format!("calendar feed {} ({})", n + 1, redact_url(&url));
+            if let Some(events) = self.tries().settle(&part, &mut cal.backoff, mono, read) {
+                cal.events = events;
             }
         }
-        drop(calendars);
         self.remembered_on(today)
     }
 
@@ -462,11 +466,14 @@ impl Feed for CountdownsFeed {
         "countdowns"
     }
 
+    fn label(&self) -> &'static str {
+        "Countdowns"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             timeout: FEED_TIMEOUT,
             always: true,
-            backoff: true,
             internet: true,
             ..Policy::new(PERIOD)
         }
@@ -476,16 +483,16 @@ impl Feed for CountdownsFeed {
         self.source.capabilities()
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(Some(self.source.read()))
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+        Ok(Reading {
+            message: Some(self.source.read()),
+            trouble: self.source.failing(),
+            ..Reading::default()
+        })
     }
 
     fn remembered(&mut self, _last: &Payload) -> Payload {
         self.source.remembered()
-    }
-
-    fn trouble(&self) -> Option<String> {
-        self.source.failing()
     }
 }
 
@@ -1049,7 +1056,7 @@ END:VCALENDAR\r
         assert_eq!(c.read()["events"][0]["title"], json!("Today"));
         let p = CountdownsFeed::new(Arc::new(c)).policy();
         assert_eq!(p.period, Duration::from_secs(600));
-        assert!(p.always && p.backoff && !p.steady);
+        assert!(p.always && !p.steady);
     }
 
     fn config(text: &str) -> (CountdownConfig, Vec<String>) {

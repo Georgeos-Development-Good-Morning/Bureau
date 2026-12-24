@@ -118,7 +118,7 @@ impl Tracker {
 
     /// True once when the current session (5-hour window) reached `usage_alert_pct` in a reading
     /// no older than `ALERT_FRESH_S` (a reading replayed after a long gap is not news).
-    pub fn take_usage_alert(&mut self, now: f64) -> bool {
+    pub(super) fn take_usage_alert(&mut self, now: f64) -> bool {
         self.usage_alert
             .take()
             .is_some_and(|ts| now - ts <= ALERT_FRESH_S)

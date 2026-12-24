@@ -38,6 +38,82 @@ Board checks owed:
       (else raise `SAVER_STACK`).
 - [ ] Home, Settings → About/Wi-Fi, setup's bars and the self-test show the same signal words.
 
+## Architecture review 7, companion half (2026-12-24, branch `refactor/pass7-companion`)
+
+The companion's tests, fmt and clippy; nothing here has met the board.
+
+- **Claude's alerts flash the lights with no board signed in.** `Tracker::poll` hands back its
+  `Alerts` (each once) and the integration's upkeep gives them to the flash; before, only the feed's
+  `after` took them, so with no board a permission request went stale unflashed and the usage
+  alert was marked done without a flash. `AlertSink` and the public `take_*` functions are gone.
+- **Bluetooth lights flash.** A flash is ordinary taps now, for every kind: `LightKind::restorable`
+  says what a light is to be put back to, `light_state::Borrow` decides the put-back taps (and
+  what a tap meanwhile changes), and the LAN kind says its put-back twice, `RESEND_GAP` apart,
+  unless the light was tapped in between. The lights are flashed and put back in parallel, so a
+  Bluetooth write (seconds) holds up no other light. `Restore`, `colour_state`/`switch`/`show`
+  and `Shared::asked` are gone. Board check owed: a Bluetooth light in `flash_lights` turns
+  orange for a permission request and comes back to its colour (and off, if it was off), and a
+  LAN light at the same time is not held up by it.
+- **Review fixes (fable) to the two above.** The flash starts the lights itself (`FlashLights::new`;
+  start is idempotent), so with no board the lights have been heard and can be flashed; before,
+  only the lights feed started them and the headline case flashed nothing. The LAN put-back's
+  second send repeats the first's commands instead of planning again (which woke the light it
+  had just turned off). A board tap during a put-back wins: the borrow is kept until the put-back
+  ends and each step checks it; a Bluetooth put-back is one exchange under the light's turn. A
+  flash tap that failed is put back too, a failed put-back is tried once more (`PUT_BACK_RETRY`)
+  and logged as a warning, and a light still not put back keeps its borrow for the next flash,
+  which so puts back its own colour, not orange. Bluetooth flash taps wait at most
+  `FLASH_EXCHANGE` (3 s) for the radio, so a board tap isn't starved. Lyrics report a failed
+  lookup only while the track playing still waits for its lyrics, logged at info again. Smaller:
+  `review` refuses lists longer than any layout before building from them; a Save while a
+  group's rename is still being reviewed saves the name typed; a review error keeps what was
+  drawn (with nothing drawn, a Try again); `bureau probe` says TLS and WebSocket are up before
+  the sign-in again (`BoardLink::look_then`), so a failed `hello` still tells that much.
+- **One retry cycle for web sources** (`web::Tries`, with `web::Failure`): try when due, settle
+  what came of it with no lock held across the request. Transit, STM, the calendars, GitHub (its
+  rate limit is a hold the cycle keeps, past any success), lyrics and Govee's scene lists all use
+  it. Fixed by it: a refused Govee key was asked again every 10 minutes and the Status page showed
+  nothing (now it stops and the lights feed says why); lyrics failures never reached the Status
+  page; the calendars never said when the next try was. `Policy.backoff` is gone: the four feeds
+  that set it always read Ok, so its branch never ran.
+- **One look at the board** (`BoardLink::look`): connect, `hello` with `yield`, close, within a
+  time given, for `bureau probe` and an update's checks; the companion names itself with one `Who`
+  everywhere (pairing included). Fixed by it: an update's looks said the OS as Rust names it
+  (`windows`) instead of `os_name()`. `ota::board_firmware` (no caller left) is gone, and the mock
+  board's update test takes the grant by the rule `bureau update` follows (`Asked::grant`).
+- **The board's last report is typed** (`board_info::BoardReport`): read from `board-diag.json`
+  and asked by name (firmware, age, a fresh signal, "30 s ago"), by `doctor`, the Status page,
+  the cover, `board-info` and `check-update`. Fixed by it: `doctor` warned of a weak signal from a
+  report hours old (a report older than `STALE_S` now says nothing of the signal), and it wrote
+  ages its own way; `debug` kept its own `kib`.
+- **The tray app's layout editor asks the companion** (`light_layout::review`, the read-only
+  `review_light_layout` command): the page keeps the draft and draws the review (board order,
+  what reaches the board, why a field or a save is refused, a stale layout). Deleted from
+  `app.js`: `MAX_ID_BYTES`/`MAX_NAME_BYTES`/`MAX_MEMBERS`, `idProblem`, `nameProblem`,
+  `normalizeLayout`, `onBoard`, `idFromName` and the stale sentence (now `light_layout::STALE_NOTE`,
+  also the save's refusal). A new group's id from a name no longer goes through NFKD: accented
+  Latin letters are folded by a table, others become dashes. Check owed on Windows: `app-*.exe`
+  from `app/win-build.sh` (web_page and the lib's tests don't start in WSL), and the Lights page
+  in `Bureau.exe`: reorder, hide, a group's name refused while typed, a new group's id made from
+  its name, an empty group refused at save, the stale line after a hand edit.
+- **The skipped version lives in `companion_update`**: `update_state.rs` (a key/value file with
+  one file, one key and one caller) is folded into it; `update-state.json`'s name, format, 16 KiB
+  cap and foreign keys are kept, and its tests moved with it.
+- **`Config.rest` is private**: the layout (`Config::light_layout`), the shortcut entries
+  (`shortcut_entries`), which sections are written (`sections`, `has_section`) and the Claude
+  folders (`ClaudeConfig::from_config(&Config, dir)`) are asked of the config; `light_layout::of_rest`
+  and `lights::lights` are crate-only. No behaviour change.
+- **A feed's round is one call** (`Feed::round(&Round) -> Result<Reading, String>`): `Round` says
+  whether the screen is lit and why the reading must go again (`Again::Asked` for an action's
+  refresh, `Again::Forgot` for the board's `forgot`); `Reading` carries the message, the frames
+  after it, the next wait, the trouble and the Status page's detail. Gone from the trait: `screen`,
+  `read`, `after`, `pace`, `trouble`, `resend`, `forgot` (14 methods to 8: name, label, policy,
+  capabilities, begin, round, sent, remembered, end); from `MediaFeed`: `lit` and `held_back`;
+  from core: `telemetry::describe` (the media feed says "Playing") and `standing::feed_label`
+  (each feed's `label`). A refresh and a `forgot` are now told to the next round, which starts
+  at once as before; a failed round keeps the feed's last pace. The runner calls four hooks
+  under `caught` (begin, sent, remembered, end) instead of nine.
+
 ## Fixes from the review of `main...dev` (2026-12-24)
 
 Host tests, the simulator (no render changed), an ESP-IDF build and the companion's tests; nothing here has met
@@ -803,7 +879,8 @@ Step 2 of the fourth architecture pass.
 Step 4 of the fourth architecture pass.
 
 - **Companion update** (`bureau-core/src/companion_update.rs`, GLOSSARY.md "Companion update"): `skipped(dir)` / `skip(dir, version)`; `CompanionUpdate { get, repo, token, dir, current }` with `check()` (the newest Release carrying the installer, strictly newer than `current`, not the skipped version; was `selfupdate::check`'s five arguments plus a copied `load_state(..).get("skipped")` in the CLI and the tray) and `install(offer, &Installer { exe, tmp, key, launch })` (`selfupdate::install`, unchanged, every check kept); `verdict(Facts { installed, publisher_key, elevated }) -> Verdict` (`Offer`, `NotInstalled`, `NoPublisherKey`, `Elevated`, in that ladder order, with `reason()` in the words the CLI printed and `is_failure()` for the exit code; was inline in `bureau-cli/src/self_update.rs`). `Facts::of(&installer)` reads the marker, the compiled-in key and the elevation. `bureau self-update` and the tray only render these; the tray still only looks (no install UI).
-- **One state reader** (`bureau-core/src/update_state.rs`): `read(dir, name)` / `set(dir, name, key, value)` with the one 16 KiB cap, for `update-state.json` (skipped) and `updates-state.json` (declined, `updates::declined`). File names and formats on disk unchanged.
+- **One state reader** (`bureau-core/src/update_state.rs`, folded into `companion_update`
+  by architecture review 7): `read(dir, name)` / `set(dir, name, key, value)` with the one 16 KiB cap, for `update-state.json` (skipped) and `updates-state.json` (declined, `updates::declined`). File names and formats on disk unchanged.
 - **Signing out of the shipped library:** `generate_key` and `sign_release` moved from `selfupdate.rs` to `bureau-core/src/release_signing.rs` behind the `release-signing` feature, enabled only by dev-dependencies (bureau-core's own, so `cargo run -p bureau-core --example release_sign` works as before, and bureau-cli's for its tests); the `bureau` binary and the tray carry only the verifier. The installer-name rule is one function, `selfupdate::usable_installer_name`, used by signing, `verify_manifest` and `install`.
 - `bureau check-update` and `bureau self-update` make the GitHub door one way (`GithubHttp::web()`, error printed once in `github_door`); the tray uses `GithubHttp::web()` too.
 - Tests: the check, skip and ladder in `companion_update`; the state files in `update_state`; the CLI's tests keep the words, the release page filter, the yes/no question and the exit codes (the ladder is driven through `Facts`, not the real OS). Removed CLI tests whose policy is now covered in core: skipped version, not installed, no key (now one table over the three refusals).

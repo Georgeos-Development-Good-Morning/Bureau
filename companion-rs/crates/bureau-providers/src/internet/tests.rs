@@ -73,7 +73,10 @@ impl Rig {
         let mut last = None;
         for _ in 0..n {
             self.clock.advance(5.0);
-            last = feed.read().unwrap();
+            last = feed
+                .round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap();
         }
         last.unwrap()
     }
@@ -148,13 +151,30 @@ fn a_refresh_does_not_connect_again_and_a_dark_screen_still_samples() {
     let r = rig(&[]);
     let mut feed = InternetFeed::new(r.monitor.clone());
     r.clock.advance(5.0);
-    assert!(feed.read().unwrap().is_some());
+    assert!(
+        feed.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .is_some()
+    );
     r.clock.advance(1.0);
-    assert!(feed.read().unwrap().is_some());
+    assert!(
+        feed.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(*r.net.asked.lock().unwrap(), 1);
-    feed.screen(false);
     r.clock.advance(5.0);
-    assert_eq!(feed.read().unwrap(), None);
+    assert_eq!(
+        feed.round(&bureau_core::feed::Round {
+            lit: false,
+            ..Default::default()
+        })
+        .map(|r| r.message)
+        .unwrap(),
+        None
+    );
     assert_eq!(*r.net.asked.lock().unwrap(), 2);
 }
 

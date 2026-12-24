@@ -68,6 +68,10 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   `hub_server.c`; who may sign in: `pair_book.c`, not `pair.c`. A new kind of light: a
   `LightKind` in `bureau-providers/src/lights.rs`, which answers with a typed `Description`
   (`light_reading.rs` alone writes the board's JSON).
+- A rule of the tray app's Lights editor (what an id or a name may be, which entries reach the
+  board, when a save is refused): `bureau-core/src/light_layout.rs` and its `review`, which the
+  page draws; never in `app/dist/app.js`. A new command: `commands.rs`, `lib.rs`, `build.rs`,
+  `capabilities/settings.json` and `tests/replies.rs`; a new reply type is sealed in `status.rs`.
 - A new internet host: a door in `bureau-runtime` that refuses every other address, over
   `http_exchange::HttpExchange`, with its row in `bureau-core/tests/unverified_tls_only_in_peek.rs`.
 - Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads

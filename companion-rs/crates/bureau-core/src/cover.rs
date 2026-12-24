@@ -6,10 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value};
-
 use crate::art::{self, ART_SIZE};
-use crate::diag;
+use crate::board_info::BoardReport;
 
 pub const ART_RETRIES: u32 = 2; // more tries for a cover that failed to load...
 pub const ART_RETRY: Duration = Duration::from_secs(10); // ...at least this far apart
@@ -33,16 +31,9 @@ impl CoverSignal {
     /// The signal the board last reported (its saved `board-diag.json`), when that is under an
     /// hour old: a session's first cover goes out before the board's first `diag` can be read,
     /// so without this a weak board got a full-size cover on every reconnect.
-    pub fn from_saved(saved: Option<&Map<String, Value>>, now: f64) -> Self {
+    pub fn from_saved(saved: Option<&BoardReport>, now: f64) -> Self {
         let s = Self::new();
-        let Some(saved) = saved else { return s };
-        let age = saved
-            .get("received_at")
-            .and_then(Value::as_f64)
-            .map(|at| now - at);
-        if age.is_some_and(|a| (0.0..=SAVED_SIGNAL_MAX_AGE_S).contains(&a)) {
-            s.set(diag::rssi(&diag::clean_diag(saved)));
-        }
+        s.set(saved.and_then(|r| r.signal_within(now, SAVED_SIGNAL_MAX_AGE_S)));
         s
     }
 
@@ -263,8 +254,8 @@ mod tests {
     use serde_json::json;
     use std::cell::Cell;
 
-    fn saved(json: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-        json.as_object().unwrap().clone()
+    fn saved(json: serde_json::Value) -> BoardReport {
+        BoardReport::of(json.as_object().unwrap().clone())
     }
 
     #[test]

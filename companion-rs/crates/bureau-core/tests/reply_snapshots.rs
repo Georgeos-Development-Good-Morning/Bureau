@@ -46,18 +46,21 @@ fn status_while_connected() {
         feeds: vec![
             FeedSnapshot {
                 name: "media".into(),
+                label: "Music".into(),
                 last_ok_age_s: Some(0),
                 error: None,
                 detail: Some("Playing".into()),
             },
             FeedSnapshot {
                 name: "github".into(),
+                label: "GitHub".into(),
                 last_ok_age_s: None,
                 error: Some("rate limited (next try in 60 s)".into()),
                 detail: None,
             },
             FeedSnapshot {
                 name: "lights".into(),
+                label: "Lights".into(),
                 last_ok_age_s: Some(12),
                 error: None,
                 detail: Some("1 found, 1 unreachable".into()),

@@ -28,7 +28,7 @@ pub fn diag_path(dir: &Path) -> PathBuf {
     dir.join(DIAG_FILE)
 }
 
-pub fn read(path: &Path) -> Option<Map<String, Value>> {
+fn read(path: &Path) -> Option<Map<String, Value>> {
     let mut text = String::new();
     std::fs::File::open(path)
         .ok()?
@@ -44,13 +44,92 @@ pub fn read(path: &Path) -> Option<Map<String, Value>> {
     }
 }
 
+/// The board's last report (`board-diag.json`), as everyone reads it: the Status page, doctor,
+/// `board-info` and `check-update`. Times are Unix seconds. A report older than `STALE_S` is
+/// history: it says nothing of the signal now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardReport {
+    diag: Map<String, Value>,
+}
+
+impl BoardReport {
+    /// The last report saved in the config folder `dir`; None when there is none (or it is not
+    /// one).
+    pub fn last(dir: &Path) -> Option<Self> {
+        read(&diag_path(dir)).map(Self::of)
+    }
+
+    /// A report of what a `diag` said, with its `received_at`.
+    pub fn of(diag: Map<String, Value>) -> Self {
+        Self { diag }
+    }
+
+    /// The firmware the board said it runs, cleaned; None when it didn't say.
+    pub fn firmware(&self) -> Option<String> {
+        self.diag
+            .get("firmware")
+            .and_then(Value::as_str)
+            .map(|f| printable(f, 32))
+            .filter(|f| !f.is_empty())
+    }
+
+    /// Seconds since it came; None when it doesn't say.
+    pub fn age(&self, now: f64) -> Option<u64> {
+        number(self.diag.get("received_at"))
+            .filter(|r| r.is_finite())
+            .map(|r| (now - r).max(0.0) as u64)
+    }
+
+    /// Recent enough to say how the board is now (three messages missed at most).
+    pub fn is_fresh(&self, now: f64) -> bool {
+        self.age(now).is_some_and(|a| a <= STALE_S as u64)
+    }
+
+    /// The board's Wi-Fi signal, from a fresh report only.
+    pub fn signal_dbm(&self, now: f64) -> Option<i64> {
+        int(self.diag.get("rssi")).filter(|_| self.is_fresh(now))
+    }
+
+    /// The signal from a report no older than `max_age_s` and not from the future, within the
+    /// board's range (`diag::clean_diag`): a guess at the signal before the board says it again.
+    pub fn signal_within(&self, now: f64, max_age_s: f64) -> Option<i64> {
+        let at = number(self.diag.get("received_at"))?;
+        if !(0.0..=max_age_s).contains(&(now - at)) {
+            return None;
+        }
+        crate::diag::rssi(&crate::diag::clean_diag(&self.diag))
+    }
+
+    /// How long ago it came, as `board-info` says it ("2 min 5 s"), or "—".
+    pub fn ago(&self, now: f64) -> String {
+        self.age(now).map_or(DASH.to_string(), |a| {
+            format!("{} ago", duration(Some(&Value::from(a))))
+        })
+    }
+
+    /// Every line `board-info` prints.
+    pub fn lines(&self, now: f64) -> Vec<String> {
+        describe(&self.diag, self, now)
+    }
+
+    /// The lines doctor shows: when it came, the firmware, how long the board has been up.
+    pub fn summary(&self, now: f64) -> Vec<String> {
+        let all = self.lines(now);
+        let pick = |label: &str| all.iter().find(|l| l.starts_with(label)).cloned();
+        ["received:", "firmware:", "uptime:"]
+            .into_iter()
+            .filter_map(pick)
+            .collect()
+    }
+}
+
 fn number(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_f64)
 }
 
-/// `1,234.5 KiB`, as Python's `f"{n / 1024:,.1f}"` writes it.
-fn kib(v: Option<&Value>) -> String {
-    let Some(n) = number(v) else {
+/// `1,234.5 KiB`, as Python's `f"{n / 1024:,.1f}"` writes it; "—" when it isn't a number.
+pub fn kib(v: Option<&Value>) -> String {
+    let Some(n) = number(v).filter(|n| n.is_finite()) else {
         return DASH.into();
     };
     let text = format!("{:.1}", n / 1024.0);
@@ -88,18 +167,14 @@ fn int(v: Option<&Value>) -> Option<i64> {
 }
 
 /// Human-readable lines. `now` is Unix seconds.
-pub fn describe(diag: &Map<String, Value>, now: f64) -> Vec<String> {
+fn describe(diag: &Map<String, Value>, report: &BoardReport, now: f64) -> Vec<String> {
     let empty = Map::new();
     let heap = diag
         .get("heap")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    let age = number(diag.get("received_at")).map(|r| (now - r) as i64);
-    let mut when = match age {
-        None => DASH.to_string(),
-        Some(a) => format!("{} ago", duration(Some(&Value::from(a.max(0))))),
-    };
-    if age.is_some_and(|a| a > STALE_S) {
+    let mut when = report.ago(now);
+    if report.age(now).is_some() && !report.is_fresh(now) {
         when.push_str(" (old: is the companion connected to the board?)");
     }
     let text = |key: &str| {
@@ -153,7 +228,7 @@ pub fn unix_now() -> f64 {
 
 /// What `bureau board-info` prints and its exit code: (text, success).
 pub fn report(path: &Path, now: f64) -> (String, bool) {
-    let Some(diag) = read(path) else {
+    let Some(diag) = read(path).map(|diag| BoardReport { diag }) else {
         return (
             format!(
                 "no board diagnostics yet ({}).\nThe companion writes them while it is connected to a board whose firmware sends `diag` (every minute). Run `bureau` and try again in a minute.",
@@ -163,7 +238,7 @@ pub fn report(path: &Path, now: f64) -> (String, bool) {
         );
     };
     let mut out = format!("board diagnostics ({}):", path.display());
-    for line in describe(&diag, now) {
+    for line in diag.lines(now) {
         out.push_str("\n  ");
         out.push_str(&line);
     }
@@ -304,6 +379,50 @@ impl DiagFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines of a report made of `d`.
+    fn describe(d: &Map<String, Value>, now: f64) -> Vec<String> {
+        BoardReport { diag: d.clone() }.lines(now)
+    }
+
+    fn saved(dir: &Path, text: &str) -> BoardReport {
+        std::fs::write(diag_path(dir), text).unwrap();
+        BoardReport::last(dir).unwrap()
+    }
+
+    #[test]
+    fn the_last_report_is_read_from_the_config_folder_and_asked_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(BoardReport::last(dir.path()).is_none());
+        let r = saved(
+            dir.path(),
+            r#"{"firmware":"0.3.17","uptime_s":100,"rssi":-61,"received_at":1000}"#,
+        );
+        assert_eq!(r.firmware().as_deref(), Some("0.3.17"));
+        assert_eq!(r.age(1030.0), Some(30));
+        assert_eq!(r.age(900.0), Some(0), "a clock that went back");
+        assert!(r.is_fresh(1000.0 + STALE_S as f64));
+        assert_eq!(r.signal_dbm(1030.0), Some(-61));
+        assert_eq!(r.ago(1030.0), "30 s ago");
+        assert_eq!(
+            r.summary(1030.0),
+            [
+                "received:              30 s ago",
+                "firmware:              0.3.17",
+                "uptime:                1 min 40 s",
+            ]
+        );
+        // stale: history, so no signal; still its firmware
+        let later = 1000.0 + STALE_S as f64 + 1.0;
+        assert!(!r.is_fresh(later));
+        assert_eq!(r.signal_dbm(later), None);
+        assert_eq!(r.firmware().as_deref(), Some("0.3.17"));
+        // no time, no firmware: unknown, never fresh
+        let r = saved(dir.path(), r#"{"rssi":-61,"firmware":""}"#);
+        assert_eq!((r.age(0.0), r.is_fresh(0.0)), (None, false));
+        assert_eq!((r.firmware(), r.signal_dbm(0.0)), (None, None));
+        assert_eq!(r.ago(0.0), DASH);
+    }
     use serde_json::json;
 
     fn sample() -> Map<String, Value> {

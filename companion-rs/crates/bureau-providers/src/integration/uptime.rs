@@ -113,7 +113,8 @@ mod tests {
         assert_eq!(caps(&some), ["uptime"]);
         use bureau_core::feed::Feed;
         let payload = UptimeFeed::new(some.source.clone())
-            .read()
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
             .unwrap()
             .unwrap();
         assert_eq!(

@@ -404,8 +404,12 @@ mod tests {
         let (make, _) = t.feeds().into_iter().next().unwrap();
         let mut feed = make();
         let policy = feed.policy();
-        assert!(policy.always && policy.backoff);
-        let payload = feed.read().unwrap().unwrap();
+        assert!(policy.always);
+        let payload = feed
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         let message = bureau_core::protocol::Message::new(feed.name(), payload);
         let decoded = bureau_core::protocol::Message::decode(&message.encode()).unwrap();
         assert_eq!(decoded.kind, "transit");

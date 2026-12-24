@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::board_slots;
-use bureau_core::lights::{LightConfig, Request};
+use bureau_core::lights::{LightConfig, Request, Tap};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Value, json};
@@ -38,8 +38,9 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::govee_cloud::{Scene, SceneCloud, pick_scenes};
 use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
-use crate::light_state::{Cmd, Light, Turns, UNHEARD, plan};
-use crate::lights::{LightKind, Restore};
+use crate::light_state::{Cmd, Light, Turns, plan};
+use crate::lights::{LightKind, tap_request};
+use crate::web::{Backoff, Tries};
 
 pub const GOVEE_SCAN: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 4001);
@@ -330,7 +331,9 @@ struct State {
     sku: HashMap<String, String>,
     /// id -> what the board is offered, and when to fetch it again (cloud).
     scenes: HashMap<String, Vec<Offered>>,
-    scenes_due: HashMap<String, Instant>,
+    /// id -> when its scene list is due again (`SCENES_REFRESH` after a fetch, `SCENES_RETRY`
+    /// after a failure).
+    scenes_due: HashMap<String, Backoff>,
     /// The scene fetcher runs once per process.
     fetching: bool,
     /// What was heard of each light and what was asked since (`light_state`).
@@ -346,6 +349,9 @@ struct State {
     /// The poll thread runs once per process, whatever happens to the listener.
     polling: bool,
 }
+
+/// A flash's put-back is sent again this much later: a UDP command is not acknowledged.
+pub const RESEND_GAP: Duration = Duration::from_secs(1);
 
 /// A light's address moves at most this often: a forged scan answer can't make it flap.
 const MOVE_GAP: Duration = Duration::from_secs(10);
@@ -384,6 +390,16 @@ struct Shared {
     cloud: Option<Arc<dyn SceneCloud>>,
     /// One tap at a time per light.
     turns: Turns,
+    /// The scene fetches' retry cycle: a refused key ends them until the companion restarts.
+    scene_tries: Mutex<Tries>,
+    /// What `scenes_due` counts from.
+    epoch: Instant,
+}
+
+/// A light's scene list: fetched every `SCENES_REFRESH`, `SCENES_RETRY` after a failure.
+fn scene_backoff() -> Backoff {
+    let retry = SCENES_RETRY.as_secs_f64();
+    Backoff::new(SCENES_REFRESH.as_secs_f64(), retry, retry)
 }
 
 struct StopOnDrop(Arc<Shared>);
@@ -423,6 +439,11 @@ impl GoveeLan {
             no_adapter_said: AtomicBool::new(false),
             cloud,
             turns: Turns::default(),
+            scene_tries: Mutex::new(Tries::new(
+                "Govee",
+                "the Govee key was refused; no scenes until the companion restarts",
+            )),
+            epoch: Instant::now(),
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -477,13 +498,9 @@ impl Shared {
         Some(!std::mem::replace(&mut st.polling, true))
     }
 
-    /// Notes what was just asked of a light (it is not an answer: `Light::asked`).
-    fn asked(&self, id: &str, change: impl FnOnce(&mut Status)) {
-        let mut st = self.lock();
-        let light = st.known.entry(id.to_owned()).or_default();
-        let mut status = light.believed(Instant::now()).unwrap_or(UNHEARD);
-        change(&mut status);
-        light.asked(status, Instant::now());
+    /// How many taps have been asked of a light (`Light::asks`).
+    fn asks(&self, id: &str) -> u64 {
+        self.lock().known.get(id).map_or(0, Light::asks)
     }
 
     fn ip_of(&self, id: &str) -> Option<IpAddr> {
@@ -525,34 +542,35 @@ impl Shared {
         };
         let lights = self.lock().lights.clone();
         for c in &lights {
+            let m = self.mono(now);
             let (sku, due) = {
-                let st = self.lock();
-                (
-                    st.sku.get(&c.id).cloned().unwrap_or_default(),
-                    st.scenes_due.get(&c.id).copied(),
-                )
+                let mut st = self.lock();
+                let sku = st.sku.get(&c.id).cloned().unwrap_or_default();
+                let backoff = st
+                    .scenes_due
+                    .entry(c.id.clone())
+                    .or_insert_with(scene_backoff);
+                (sku, self.scene_tries().due(backoff, m))
             };
-            if c.device.is_empty() || sku.is_empty() || due.is_some_and(|due| now < due) {
+            if c.device.is_empty() || sku.is_empty() || !due {
                 continue;
             }
-            let picked = match cloud.scenes(&sku, &c.device) {
-                Ok(all) => pick_scenes(&all, &c.scenes),
-                Err(why) => {
-                    // network, bad key, rate limit: keep what we had
-                    self.warnings.warn_from(
-                        "Govee",
-                        format_args!(
-                            "couldn't get the scenes of light {} from Govee: {}",
-                            printable(&c.id, 32),
-                            printable(&why, 120)
-                        ),
-                    );
-                    self.lock()
-                        .scenes_due
-                        .insert(c.id.clone(), now + SCENES_RETRY);
-                    continue;
-                }
+            // network, a refused key, a rate limit: keep what we had. Nothing held meanwhile.
+            let got = cloud
+                .scenes(&sku, &c.device)
+                .map_err(|f| f.about(&format!("the scenes of {}", printable(&c.id, 32))));
+            let all = {
+                let mut st = self.lock();
+                let backoff = st
+                    .scenes_due
+                    .entry(c.id.clone())
+                    .or_insert_with(scene_backoff);
+                self.scene_tries().settle(&c.id, backoff, m, got)
             };
+            let Some(all) = all else {
+                continue;
+            };
+            let picked = pick_scenes(&all, &c.scenes);
             if !c.scenes.is_empty() && picked.len() < c.scenes.len() {
                 self.warnings.warn(format_args!(
                     "light {}: only {} of its {} configured scenes exist in Govee",
@@ -561,11 +579,19 @@ impl Shared {
                     c.scenes.len()
                 ));
             }
-            let mut st = self.lock();
-            st.scenes
+            self.lock()
+                .scenes
                 .insert(c.id.clone(), picked.into_iter().map(Offered::new).collect());
-            st.scenes_due.insert(c.id.clone(), now + SCENES_REFRESH);
         }
+    }
+
+    /// `now` as seconds since this kind was made (what a `Backoff` counts in).
+    fn mono(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    fn scene_tries(&self) -> MutexGuard<'_, Tries> {
+        self.scene_tries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Asks a light for its state, noting how many taps had been asked: its answer is older than
@@ -715,6 +741,15 @@ impl Shared {
                 .warn(format_args!("couldn't send the Govee scan: {e}")),
         }
         true
+    }
+
+    /// Sends `cmds` to `c`, in order; false at the first that could not be sent.
+    fn send_cmds(&self, c: &LightConfig, cmds: &[Cmd]) -> bool {
+        cmds.iter().all(|cmd| match cmd {
+            Cmd::Power(on) => self.send(c, "turn", json!({"value": u8::from(*on)})),
+            Cmd::Brightness(v) => self.send(c, "brightness", json!({"value": v})),
+            Cmd::Colour(hue) => self.send(c, "colorwc", colorwc_data(*hue)),
+        })
     }
 
     fn note_port(&self, sock: &UdpSocket) {
@@ -975,6 +1010,11 @@ impl LightKind for GoveeLan {
         }
     }
 
+    /// Why the scene lists can't be fetched, when they can't.
+    fn trouble(&self) -> Option<String> {
+        self.shared.scene_tries().text()
+    }
+
     fn describe(&self, c: &LightConfig, now: Instant) -> Description {
         let st = self.shared.lock();
         // What was heard, never what was only asked: a UDP command is not an answer.
@@ -1006,39 +1046,67 @@ impl LightKind for GoveeLan {
         Ok(())
     }
 
-    fn colour_state(&self, c: &LightConfig, now: Instant) -> Option<Restore> {
+    fn restorable(&self, c: &LightConfig, now: Instant) -> Option<Status> {
         let st = self.shared.lock();
         if !st.ip.contains_key(&c.id) {
             return None;
         }
         // A tap just before the flash counts: it is what the light is to be put back to.
-        let status = st
-            .known
+        st.known
             .get(&c.id)?
-            .restorable(now, |at| FRESHNESS.is_fresh(at, now))?;
-        Some(Restore {
-            on: status.on,
-            hue: status.hue?,
-        })
+            .restorable(now, |at| FRESHNESS.is_fresh(at, now))
     }
 
-    fn switch(&self, c: &LightConfig, on: bool) {
-        self.shared.send(c, "turn", json!({"value": u8::from(on)}));
-        self.shared.asked(&c.id, |s| s.on = on);
-    }
-
-    fn show(&self, c: &LightConfig, hue: Hue) {
-        self.shared.send(c, "colorwc", colorwc_data(hue));
-        self.shared.asked(&c.id, |s| s.hue = Some(hue));
+    /// The taps, and the same commands again `RESEND_GAP` later (Govee drops a UDP command now
+    /// and then), unless the light was tapped in between: what the person asked for stands. The
+    /// second pass sends exactly what the first sent, not a new plan from the first pass's
+    /// outcome (that would wake a lamp put back to off before colouring it).
+    fn put_back(
+        &self,
+        c: &LightConfig,
+        taps: &[Tap],
+        sleep: &dyn Fn(Duration),
+        ours: &dyn Fn() -> bool,
+    ) -> Result<(), ActionError> {
+        let sh = &self.shared;
+        let turn = sh.turns.of(&c.id);
+        let (asks, cmds) = {
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            if !ours() {
+                return Ok(());
+            }
+            let mut cmds = Vec::new();
+            for tap in taps {
+                cmds.extend(self.tap_in_turn(c, &tap_request(*tap))?);
+            }
+            (sh.asks(&c.id), cmds)
+        };
+        sleep(RESEND_GAP);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        if sh.asks(&c.id) != asks || !ours() {
+            return Ok(());
+        }
+        if sh.send_cmds(c, &cmds) {
+            Ok(())
+        } else {
+            Err(ActionError::new("failed"))
+        }
     }
 
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
-        let failed = ActionError::new("failed");
-        let sh = &self.shared;
         // One tap at a time per light, from what it is believed to be to what is sent: two taps
         // that both started from "off" would both send "on".
-        let turn = sh.turns.of(&c.id);
+        let turn = self.shared.turns.of(&c.id);
         let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.tap_in_turn(c, req).map(drop)
+    }
+}
+
+impl GoveeLan {
+    /// A tap, by whoever holds the light's turn; the commands it sent.
+    fn tap_in_turn(&self, c: &LightConfig, req: &Request) -> Result<Vec<Cmd>, ActionError> {
+        let failed = ActionError::new("failed");
+        let sh = &self.shared;
         let scene = match (req.tap, req.scene.as_deref()) {
             (Some(_), _) => None,
             (None, Some(wanted)) => {
@@ -1081,15 +1149,8 @@ impl LightKind for GoveeLan {
                 .warn(format_args!("light {} can't do run", printable(&c.id, 32)));
             return Err(failed);
         };
-        for cmd in &plan.cmds {
-            let sent = match cmd {
-                Cmd::Power(on) => sh.send(c, "turn", json!({"value": u8::from(*on)})),
-                Cmd::Brightness(v) => sh.send(c, "brightness", json!({"value": v})),
-                Cmd::Colour(hue) => sh.send(c, "colorwc", colorwc_data(*hue)),
-            };
-            if !sent {
-                return Err(failed);
-            }
+        if !sh.send_cmds(c, &plan.cmds) {
+            return Err(failed);
         }
         // Said to nobody: the light has not answered. The board is told what it says next.
         sh.lock()
@@ -1099,15 +1160,16 @@ impl LightKind for GoveeLan {
             .asked(plan.becomes, Instant::now());
         if let Some((cloud, scene, sku)) = scene {
             // The light reports no scene: its next status says the rest.
-            return cloud.run_scene(&sku, &c.device, &scene);
+            cloud.run_scene(&sku, &c.device, &scene)?;
         }
-        Ok(())
+        Ok(plan.cmds)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::Failure;
 
     /// Exactly what the board is sent, key by key: which keys there are and in what order.
     #[test]
@@ -1390,6 +1452,8 @@ mod tests {
             no_adapter_said: AtomicBool::new(false),
             cloud: None,
             turns: Turns::default(),
+            scene_tries: Mutex::new(Tries::new("Govee", "refused")),
+            epoch: Instant::now(),
         };
         assert_eq!(shared.begin_start(), None, "no lights, nothing to start");
         shared.lock().lights = vec![LightConfig {
@@ -1450,14 +1514,18 @@ mod tests {
         ran: Mutex<Vec<(String, String, Scene)>>,
         calls: Mutex<Vec<(String, String)>>,
         fail: AtomicBool,
+        key_refused: AtomicBool,
         refuse: Mutex<Option<&'static str>>,
     }
 
     impl SceneCloud for FakeCloud {
-        fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, String> {
+        fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, Failure> {
             self.calls.lock().unwrap().push((sku.into(), device.into()));
+            if self.key_refused.load(Ordering::Relaxed) {
+                return Err(Failure::refused("permission denied (HTTP 401)"));
+            }
             if self.fail.load(Ordering::Relaxed) {
-                return Err("network down".into());
+                return Err(Failure::new("network down"));
             }
             Ok(self.available.lock().unwrap().clone())
         }
@@ -1491,6 +1559,106 @@ mod tests {
     }
 
     /// The desk light (device id, address known) and a strip (address only).
+    /// A light on loopback: what it is sent, as "cmd value" lines.
+    fn loopback_light() -> (GoveeLan, LightConfig, UdpSocket) {
+        let light = UdpSocket::bind("127.0.0.1:0").unwrap();
+        light
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let govee = GoveeLan::new(Ports {
+            control: light.local_addr().unwrap().port(),
+            listen: 0,
+            scan: "127.0.0.1:9".parse().unwrap(),
+            poll: Duration::from_secs(60),
+        });
+        let c = LightConfig {
+            id: "desk".into(),
+            kind: "govee".into(),
+            ip: "127.0.0.1".into(),
+            ..LightConfig::default()
+        };
+        govee.adopt(std::slice::from_ref(&c));
+        (govee, c, light)
+    }
+
+    fn sent(light: &UdpSocket) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 512];
+        while let Ok(n) = light.recv(&mut buf) {
+            let v: Value = serde_json::from_slice(&buf[..n]).unwrap();
+            let data = &v["msg"]["data"];
+            let what = match v["msg"]["cmd"].as_str().unwrap() {
+                "colorwc" => format!(
+                    "colorwc {},{},{} {}",
+                    data["color"]["r"],
+                    data["color"]["g"],
+                    data["color"]["b"],
+                    data["colorTemInKelvin"]
+                ),
+                cmd => format!("{cmd} {}", data["value"]),
+            };
+            out.push(what);
+        }
+        out
+    }
+
+    /// A tap, then a flash: the flash's colour and the put-back are taps too, and the put-back
+    /// is said twice (UDP) unless the light is tapped in between.
+    #[test]
+    fn a_tapped_lan_light_flashes_and_is_put_back_twice() {
+        use crate::lights::{ALERT_HOLD, ALERT_RGB, Lights};
+        let (govee, c, light) = loopback_light();
+        let govee = Arc::new(govee);
+        let lights = Lights::new(vec![c.clone()], vec![govee.clone()]);
+        assert!(
+            lights
+                .alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|_| {})
+                .is_empty(),
+            "never heard and never tapped: left alone"
+        );
+        assert_eq!(lights.handle("desk:rgb:0000FF", &|| true), Ok(()));
+        assert_eq!(sent(&light), ["turn 1", "colorwc 0,0,255 0"]);
+        let slept = Mutex::new(Vec::new());
+        let done = lights.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|d| {
+            slept.lock().unwrap().push(d)
+        });
+        assert_eq!(done, ["desk"]);
+        assert_eq!(
+            sent(&light),
+            [
+                "colorwc 255,110,0 0",
+                "colorwc 0,0,255 0",
+                "colorwc 0,0,255 0"
+            ]
+        );
+        assert_eq!(*slept.lock().unwrap(), [ALERT_HOLD, RESEND_GAP]);
+
+        // switched off just after the put-back: it is not said again over the person's tap
+        lights.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|d| {
+            if d == RESEND_GAP {
+                lights.handle("desk:off", &|| true).unwrap();
+            }
+        });
+        assert_eq!(
+            sent(&light),
+            ["colorwc 255,110,0 0", "colorwc 0,0,255 0", "turn 0"]
+        );
+
+        // put back to off: woken for the flash, then its colour and off, twice, never woken again
+        lights.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|_| {});
+        assert_eq!(
+            sent(&light),
+            [
+                "turn 1",
+                "colorwc 255,110,0 0",
+                "colorwc 0,0,255 0",
+                "turn 0",
+                "colorwc 0,0,255 0",
+                "turn 0"
+            ]
+        );
+    }
+
     fn setup(cloud: &Arc<FakeCloud>, desk: LightConfig) -> GoveeLan {
         let govee = GoveeLan::with_cloud(
             Ports {
@@ -1658,6 +1826,29 @@ mod tests {
         assert_eq!(cloud.calls.lock().unwrap().len(), 1);
         govee.fetch_scenes(t0 + SCENES_RETRY);
         assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+    }
+
+    /// A refused key is not asked again every ten minutes, and the lights feed says why.
+    #[test]
+    fn a_refused_key_ends_the_scene_fetches_and_says_so() {
+        let cloud = Arc::new(FakeCloud::default());
+        let govee = setup(&cloud, desk(|c| c.sku = "H6008".into()));
+        let t0 = Instant::now();
+        cloud.fail.store(true, Ordering::Relaxed);
+        govee.fetch_scenes(t0);
+        assert_eq!(
+            govee.trouble().unwrap(),
+            "failing: the scenes of desk: network down (next try in 600 s)"
+        );
+        cloud.key_refused.store(true, Ordering::Relaxed);
+        govee.fetch_scenes(t0 + SCENES_RETRY);
+        assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            govee.trouble().unwrap(),
+            "the Govee key was refused; no scenes until the companion restarts"
+        );
+        govee.fetch_scenes(t0 + SCENES_RETRY * 10);
+        assert_eq!(cloud.calls.lock().unwrap().len(), 2, "not asked again");
     }
 
     #[test]

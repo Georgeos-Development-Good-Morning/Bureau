@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bureau_core::board_slots;
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use bureau_core::text::printable;
 use serde_json::{Value, json};
 use url::Url;
@@ -198,11 +198,14 @@ impl Feed for UptimeFeed {
         "uptime"
     }
 
+    fn label(&self) -> &'static str {
+        "Websites"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             timeout: FEED_TIMEOUT,
             always: true,
-            backoff: true,
             internet: true,
             ..Policy::new(PERIOD)
         }
@@ -216,8 +219,8 @@ impl Feed for UptimeFeed {
         }
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(Some(self.source.read()))
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+        Ok(Reading::of(Some(self.source.read())))
     }
 }
 
@@ -368,7 +371,7 @@ mod tests {
         assert_eq!(one.capabilities(), vec!["uptime"]);
         let p = one.policy();
         assert_eq!(p.period, Duration::from_secs(60));
-        assert!(p.always && p.backoff && !p.steady);
+        assert!(p.always && !p.steady);
     }
 
     #[test]
