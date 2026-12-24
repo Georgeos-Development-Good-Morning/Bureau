@@ -84,12 +84,12 @@ gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_text.c .
     build/cJSON/cJSON.c -lm -o build/test_actions
 # The words and numbers on the screen, the agents' attention rules and which view words each
 # "All apps" line (main/ui_text.c, ui_agents.c: no LVGL; the model's clock is the test's).
-gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_summary.c ../main/ui_claude_view.c ../main/ui_computer_view.c ../main/ui_internet_view.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c \
+gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_summary.c ../main/ui_agenda_view.c ../main/ui_claude_view.c ../main/ui_computer_view.c ../main/ui_internet_view.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_agents
 # The one summary per app: lights, websites, the agents tile, which "All apps" agrees with
 # (main/ui_summary.c: no LVGL).
-gcc $FLAGS -I../sim/stub test_summary.c ../main/ui_summary.c ../main/ui_claude_view.c ../main/ui_computer_view.c ../main/ui_internet_view.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c \
+gcc $FLAGS -I../sim/stub test_summary.c ../main/ui_summary.c ../main/ui_agenda_view.c ../main/ui_claude_view.c ../main/ui_computer_view.c ../main/ui_internet_view.c ../main/ui_weather_view.c ../main/ui_light_view.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_pending.c ../main/ui_taps.c ../main/ui_held.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_summary
 build/test_summary
 # The weather view: today's entry, "Now", the sun, the texts (main/ui_weather_view.c: no LVGL).
@@ -129,6 +129,8 @@ gcc $FLAGS -I../sim/stub test_transit_view.c ../main/ui_transit_view.c -o build/
 gcc $FLAGS -I../sim/stub test_github_view.c ../main/ui_github_view.c ../main/ui_text.c -lm -o build/test_github_view
 # System's Internet view (main/ui_internet_view.c).
 gcc $FLAGS -I../sim/stub test_internet_view.c ../main/ui_internet_view.c ../main/ui_text.c -lm -o build/test_internet_view
+# How countdowns and websites read on Agenda, Home's tile and "All apps" (main/ui_agenda_view.c).
+gcc $FLAGS -I../sim/stub test_agenda_view.c ../main/ui_agenda_view.c ../main/ui_text.c -lm -o build/test_agenda_view
 # How the board's own Wi-Fi reads: bars, words, weak, the address (main/ui_wifi_view.c).
 gcc $FLAGS -DHUB_HOST_TEST test_wifi_view.c ../main/ui_wifi_view.c ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_wifi_view
 # The web server's socket table: generations, deadlines, a full table (main/hub_sockets.c).
@@ -168,6 +170,7 @@ build/test_transit_view
 build/test_github_view
 build/test_internet_view
 build/test_wifi_view
+build/test_agenda_view
 build/test_sockets
 build/test_session
 build/test_fixtures

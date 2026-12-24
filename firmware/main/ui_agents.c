@@ -3,9 +3,11 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "ui.h"  // UI_TAB_*
 #include "ui_age.h"
+#include "ui_agenda_view.h"
 #include "ui_claude_view.h"
 #include "ui_computer_view.h"
 #include "ui_github_view.h"
@@ -125,17 +127,6 @@ const char *ui_attention_text(int *tab)
 }
 
 // ---- "All apps": one line per app -------------------------------------------------------------
-static int agenda_line(char *buf, int n)
-{
-    int down = ui_summary_sites(&g_ui).down;
-    if (down) return snprintf(buf, n, "%d down", down);
-    const ui_countdown_t *c = ui_countdown_next();
-    const int days = c ? ui_countdown_left(c) : -1;
-    if (days < 0) return 0;
-    ui_countdown_words(days, buf, n);
-    return (int)strlen(buf);
-}
-
 bool ui_app_line(int tab, int to_buy, char *buf, int n)
 {
     buf[0] = 0;
@@ -166,7 +157,14 @@ bool ui_app_line(int tab, int to_buy, char *buf, int n)
         }
         break;
     case UI_TAB_LIGHTS: ui_summary_lights_line(&g_ui, buf, n); break;
-    case UI_TAB_AGENDA: agenda_line(buf, n); break;
+    case UI_TAB_AGENDA: {
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        const ui_sites_t sites = ui_summary_sites(&g_ui);
+        ui_agenda_line(ui_countdown_next(), &tm, &sites, buf, n);
+        break;
+    }
     case UI_TAB_GITHUB: ui_github_line(&g_ui.github, buf, n); break;
     case UI_TAB_TRANSIT: ui_transit_line(&g_ui, buf, n); break;
     case UI_TAB_CLAUDE: ui_claude_line(&g_ui.claude, ui_summary_agents_tile(), buf, n); break;

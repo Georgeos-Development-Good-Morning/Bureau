@@ -10,13 +10,13 @@
 #include <string.h>
 #include <time.h>
 
+#include "ui_agenda_view.h"
 #include "ui_internal.h"
 #include "ui_summary.h"
 
 #define EV_H   54
 #define SITE_H 54
 #define LEAF   46
-#define SLOW_MS 1000
 
 static lv_obj_t *s_events, *s_sites, *s_waiting, *s_offline;
 static ui_chip_t s_site_sum;
@@ -28,11 +28,18 @@ static struct {
 } s_site[UI_MAX_SITES];
 static bool s_shown;
 
-static const char *mon_short(int m)
+// A tone of the view (ui_agenda_view.h) as a theme colour.
+static uint32_t tone(uint8_t t)
 {
-    static const char *const EN[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-    if (m < 1 || m > 12) return "";
-    return EN[m - 1];
+    switch (t) {
+    case UI_AG_TONE_TEXT2: return TK.text2;
+    case UI_AG_TONE_TEXT3: return TK.text3;
+    case UI_AG_TONE_OK: return TK.ok;
+    case UI_AG_TONE_WARN: return TK.warn;
+    case UI_AG_TONE_HOT: return TK.hot;
+    case UI_AG_TONE_AGENDA: return TK.id[UI_ID_AGENDA];
+    default: return TK.text;
+    }
 }
 
 static void events_refresh(void)
@@ -40,15 +47,13 @@ static void events_refresh(void)
     time_t now = time(NULL);
     struct tm now_tm;
     localtime_r(&now, &now_tm);
-    bool clock_set = now_tm.tm_year >= 120;
     for (int i = 0; i < UI_MAX_COUNTDOWNS; i++) {
         ui_show(s_ev[i].row, i < g_ui.n_countdowns);
         if (i >= g_ui.n_countdowns) continue;
         const ui_countdown_t *e = &g_ui.countdowns[i];
-        int days = ui_countdown_left(e);  // < 0: unknown
-        bool today = days == 0, tomorrow = days == 1;
-        // Today: red; tomorrow: amber; this week: normal; later: quieter.
-        uint32_t hi = today ? TK.hot : tomorrow ? TK.warn : 0;
+        ui_agenda_event_t v;
+        ui_agenda_event(e, &now_tm, &v);
+        uint32_t hi = v.hi ? tone(v.hi) : 0;
         uint32_t row_bg = hi ? ui_mix(hi, TK.surface, TK.dark ? 12 : 9) : TK.surface;
         ui_bg(s_ev[i].row, row_bg);
         lv_obj_set_style_bg_opa(s_ev[i].row, hi ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -56,79 +61,56 @@ static void events_refresh(void)
         ui_bg(s_ev[i].leaf, leaf_bg);
         ui_text_color(s_ev[i].mon, hi ? ui_ink_on(hi) : TK.id[UI_ID_AGENDA]);
         ui_text_color(s_ev[i].day, hi ? ui_ink_on(hi) : TK.text);
-        lv_label_set_text(s_ev[i].mon, mon_short(e->month));
-        if (e->day > 0) {
-            lv_label_set_text_fmt(s_ev[i].day, "%d", e->day);
-        } else {  // sent without a date (or with one that isn't)
-            lv_label_set_text(s_ev[i].day, UI_DASH);
-            if (!hi) ui_text_color(s_ev[i].day, TK.text3);
-        }
+        lv_label_set_text(s_ev[i].mon, v.mon);
+        lv_label_set_text(s_ev[i].day, v.day);
+        if (!v.day_known && !hi) ui_text_color(s_ev[i].day, TK.text3);
         lv_label_set_text(s_ev[i].title, e->title);
 
-        // The weekday of the leaf's date (before the clock is set the date is 1970: say how far
-        // off it is instead of naming a wrong day).
-        char when[48];
-        int wday = clock_set ? ui_date_wday(&now_tm, e->month, e->day) : -1;
-        if (today) snprintf(when, sizeof(when), "%s", "Today");
-        else if (tomorrow) snprintf(when, sizeof(when), "%s", "Tomorrow");
-        else if (wday >= 0) snprintf(when, sizeof(when), "%s", ui_weekday(wday));
-        else if (days > 0) snprintf(when, sizeof(when), "In %d days", days);
-        else snprintf(when, sizeof(when), "%s", UI_DASH);
-        lv_label_set_text(s_ev[i].when, when);
-        ui_text_color(s_ev[i].when, hi ? hi : wday < 0 && days < 0 ? TK.text3 : TK.text2);
-        lv_obj_set_style_text_font(s_ev[i].when, hi ? FT.heading : FT.caption, 0);
+        lv_label_set_text(s_ev[i].when, v.when);
+        ui_text_color(s_ev[i].when, tone(v.when_tone));
+        lv_obj_set_style_text_font(s_ev[i].when, v.when_big ? FT.heading : FT.caption, 0);
 
-        // Days left on the right; not for today or tomorrow (the row already says it).
-        ui_show(s_ev[i].num, !today && !tomorrow);
-        ui_show(s_ev[i].unit, !today && !tomorrow && days >= 0);
-        if (days < 0) {
+        ui_show(s_ev[i].num, v.num_shown);
+        ui_show(s_ev[i].unit, v.unit_shown);
+        if (!v.num_known) {
             ui_value_text(s_ev[i].num, NULL, TK.text);
         } else {
-            lv_label_set_text_fmt(s_ev[i].num, "%d", days);
-            ui_text_color(s_ev[i].num, days <= 7 ? TK.text : TK.text2);
+            lv_label_set_text(s_ev[i].num, v.num);
+            ui_text_color(s_ev[i].num, tone(v.num_tone));
         }
-        lv_label_set_text(s_ev[i].unit, days == 1 ? "day" : "days");
+        lv_label_set_text(s_ev[i].unit, v.unit);
     }
 }
 
 static void sites_refresh(void)
 {
     const ui_sites_t sum = ui_summary_sites(&g_ui);
-    const int down = sum.down, failed = sum.failed;
     for (int i = 0; i < UI_MAX_SITES; i++) {
         ui_show(s_site[i].row, i < g_ui.n_sites);
         if (i >= g_ui.n_sites) {
             ui_pulse(s_site[i].dot, false, 0);  // a hidden row (the list got shorter) stops breathing
             continue;
         }
-        const ui_site_t *site = &g_ui.sites[i];
-        bool up = site->state == UI_SITE_UP, is_down = site->state == UI_SITE_DOWN;
-        bool unknown = site->state == UI_SITE_ERROR, slow = up && site->ms >= SLOW_MS;
-        lv_label_set_text(s_site[i].name, site->name);
-        ui_bg(s_site[i].dot, up ? (slow ? TK.warn : TK.ok) : is_down ? TK.hot : TK.warn);
+        ui_agenda_site_t v;
+        ui_agenda_site(&g_ui.sites[i], &v);
+        lv_label_set_text(s_site[i].name, g_ui.sites[i].name);
+        ui_bg(s_site[i].dot, tone(v.dot));
         // Down: the row goes red and says it in a pill; the dot pulses while the page is open.
         // Check failed: no alarm, an amber dot and "—" where the time would be.
-        lv_obj_set_style_bg_opa(s_site[i].row, is_down ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(s_site[i].row, v.down ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         ui_bg(s_site[i].row, ui_mix(TK.hot, TK.surface, TK.dark ? 14 : 10));
-        ui_show(s_site[i].pill, is_down);
-        ui_show(s_site[i].ms, !is_down);
-        if (up && site->ms > 0) lv_label_set_text_fmt(s_site[i].ms, "%d ms", site->ms);
-        else lv_label_set_text(s_site[i].ms, UI_DASH);
-        ui_text_color(s_site[i].ms, slow ? TK.warn : unknown ? TK.text3 : TK.text2);
-        lv_label_set_text(s_site[i].detail, is_down   ? "Not answering"
-                                            : unknown ? "Check failed"
-                                            : slow    ? "Up · slow"
-                                                      : "Up");
-        ui_text_color(s_site[i].detail, is_down ? TK.hot : slow || unknown ? TK.warn : TK.text2);
-        ui_pulse(s_site[i].dot, s_shown && is_down, 600);
+        ui_show(s_site[i].pill, v.down);
+        ui_show(s_site[i].ms, v.ms_shown);
+        lv_label_set_text(s_site[i].ms, v.ms);
+        ui_text_color(s_site[i].ms, tone(v.ms_tone));
+        lv_label_set_text(s_site[i].detail, v.detail);
+        ui_text_color(s_site[i].detail, tone(v.detail_tone));
+        ui_pulse(s_site[i].dot, s_shown && v.down, 600);
     }
-    // Card heading: everything fine, how many are down, or how many couldn't be checked.
     char buf[48];
-    if (down) snprintf(buf, sizeof(buf), "%d down", down);
-    else if (failed) snprintf(buf, sizeof(buf), "%d not checked", failed);
-    else if (g_ui.n_sites == 1) snprintf(buf, sizeof(buf), "%s", "Up");
-    else snprintf(buf, sizeof(buf), "All %d up", g_ui.n_sites);
-    ui_chip_set(&s_site_sum, down ? TK.hot : failed ? TK.warn : TK.ok, buf, down ? TK.hot : failed ? TK.warn : TK.text2);
+    uint8_t dot, text;
+    ui_agenda_sites_chip(&sum, g_ui.n_sites, buf, sizeof(buf), &dot, &text);
+    ui_chip_set(&s_site_sum, tone(dot), buf, tone(text));
 }
 
 static void refresh(void)

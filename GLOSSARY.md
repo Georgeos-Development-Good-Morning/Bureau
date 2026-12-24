@@ -145,6 +145,10 @@ _Avoid_: bus logic, departures model
 How the GitHub page reads, worked out from the `github` message in the model and the time since it came: whether it shows the repositories, the older chart or why it is empty, the strip of totals, each repository's tile, the words and tones of CI, and whether the board's firmware is behind its release. It also says which repositories are failing (their default branch is), for the page and for Home's alert line alike. Pure, in `ui_github_view.c`.
 _Avoid_: repo model, GitHub logic
 
+**Agenda view**:
+How countdowns and watched websites read, worked out from the model and the time: each event's leaf, the words for when it is (today and tomorrow stand out; a weekday only once the clock is set, else "In 5 days"), its days left and their tones; each website's dot, time and words (down is "Not answering", a check the computer couldn't make is "Check failed" with no alarm, slow from 1 s), the card's chip; Home's tile (the next event, or how many sites answer, and none answering is "—", not "0 up") and the "All apps" line. The Agenda page and Home only paint it. Pure, in `ui_agenda_view.c`.
+_Avoid_: countdown logic, site status
+
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
 _Avoid_: request tracker, result slot, pending flags

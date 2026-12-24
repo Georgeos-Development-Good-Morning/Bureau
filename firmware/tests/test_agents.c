@@ -505,11 +505,8 @@ static void test_app_lines(void)
     LINE(UI_TAB_TRANSIT, true, "Disruption");
 
     g_ui.n_countdowns = 1;
-    static const struct { int days; const char *text; } DAYS[] = {{-1, ""}, {0, "Today"}, {1, "Tomorrow"}, {12, "In 12 days"}};
-    for (int i = 0; i < 4; i++) {
-        g_ui.countdowns[0].days = DAYS[i].days;
-        LINE(UI_TAB_AGENDA, false, DAYS[i].text);
-    }
+    g_ui.countdowns[0].days = 12;
+    LINE(UI_TAB_AGENDA, false, "In 12 days");
     g_ui.n_sites = 1;
     g_ui.sites[0].state = UI_SITE_DOWN;
     LINE(UI_TAB_AGENDA, true, "1 down");

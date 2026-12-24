@@ -22,6 +22,7 @@
 #include "ui_internal.h"
 #include "ui_wifi_view.h"
 #include "ui_claude_view.h"
+#include "ui_agenda_view.h"
 #include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
@@ -629,73 +630,45 @@ static void agenda_refresh(void)
     ui_pal_t p = s_tile[T_AGENDA].pal;
     int w = content_w(T_AGENDA);
     const ui_sites_t sites = ui_summary_sites(&g_ui);
-    const int down = sites.down, first_down = sites.first_down, up = sites.up, failed = sites.failed;
-    char buf[64];
-    if (g_ui.n_countdowns > 0) {
-        const ui_countdown_t *e = ui_countdown_next();
-        int days = ui_countdown_left(e);
-        set_text(s_ag_title, e->title);
-        if (days == 0) {
-            // Today: the word is the hero, in the largest size that fits.
-            set_text(s_ag_caption, "Up next");
-            ui_text_color(s_ag_caption, p.hi);
-            ui_show(s_ag_num.value, true);
-            const char *word = "Today";
-            static const lv_font_t *fonts[3];
-            fonts[0] = FT.hero;
-            fonts[1] = FT.metric;
-            fonts[2] = FT.title;
-            const lv_font_t *f = ui_fit_font(word, fonts, 3, w + 4);
-            lv_obj_set_style_text_font(s_ag_num.value, f, 0);
-            ui_metric_pos(&s_ag_num, f == FT.hero ? -2 : 0, f == FT.hero ? 16 : f == FT.metric ? 26 : 32);
-            ui_metric_set(&s_ag_num, word, NULL);
-            ui_metric_color(&s_ag_num, TK.fill_tiles ? p.fg : TK.hot);
-            lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
-            lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
-            lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-        } else {
-            set_text(s_ag_caption, "Up next");
-            ui_text_color(s_ag_caption, p.hi);
-            ui_show(s_ag_num.value, true);
-            lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
-            ui_metric_pos(&s_ag_num, -2, 16);
-            if (days < 0) {  // unknown: a dash, no unit
-                ui_metric_set(&s_ag_num, NULL, NULL);
-                if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
-            } else {
-                snprintf(buf, sizeof(buf), "%d", days);
-                ui_metric_set(&s_ag_num, buf, days == 1 ? "day" : "days");
-                ui_metric_color(&s_ag_num, days <= 3 && !TK.fill_tiles ? TK.id[UI_ID_AGENDA] : p.fg);
-            }
-            lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
-            lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
-            lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-        }
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    ui_agenda_tile_t v;
+    ui_agenda_tile(&g_ui, g_ui.n_countdowns > 0 ? ui_countdown_next() : NULL, &tm, &sites, &v);
+    // The view's tones on this tile: a filled tile keeps its own text colour.
+    uint32_t c = v.num_tone == UI_AG_TONE_HOT      ? (TK.fill_tiles ? p.fg : TK.hot)
+                 : v.num_tone == UI_AG_TONE_AGENDA ? (TK.fill_tiles ? p.fg : TK.id[UI_ID_AGENDA])
+                                                   : p.fg;
+    set_text(s_ag_caption, v.caption);
+    ui_text_color(s_ag_caption, p.hi);
+    ui_show(s_ag_num.value, true);
+    if (v.today) {
+        // Today: the word is the hero, in the largest size that fits.
+        const char *word = "Today";
+        static const lv_font_t *fonts[3];
+        fonts[0] = FT.hero;
+        fonts[1] = FT.metric;
+        fonts[2] = FT.title;
+        const lv_font_t *f = ui_fit_font(word, fonts, 3, w + 4);
+        lv_obj_set_style_text_font(s_ag_num.value, f, 0);
+        ui_metric_pos(&s_ag_num, f == FT.hero ? -2 : 0, f == FT.hero ? 16 : f == FT.metric ? 26 : 32);
+        ui_metric_set(&s_ag_num, word, NULL);
+        ui_metric_color(&s_ag_num, c);
     } else {
-        // Only websites: how many answer.
-        set_text(s_ag_caption, "Websites");
-        ui_text_color(s_ag_caption, p.hi);
-        ui_show(s_ag_num.value, true);
         lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
         ui_metric_pos(&s_ag_num, -2, 16);
-        if (!down && !up) {  // no check worked: nobody knows, which is not "0 up"
+        if (!v.known) {  // unknown: a dash, no unit
             ui_metric_set(&s_ag_num, NULL, NULL);
             if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
         } else {
-            snprintf(buf, sizeof(buf), "%d", down ? down : up);
-            ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
-            ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+            ui_metric_set(&s_ag_num, v.num, v.unit);
+            ui_metric_color(&s_ag_num, c);
         }
-        // A failed check is not "down" and not "answering" either.
-        char sub[48];
-        if (down) snprintf(sub, sizeof(sub), "%s", g_ui.sites[first_down].name);
-        else if (failed) snprintf(sub, sizeof(sub), "%d not checked", failed);
-        else snprintf(sub, sizeof(sub), "%s", "All answering");
-        set_text(s_ag_title, sub);
-        lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
-        lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
-        lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
     }
+    set_text(s_ag_title, v.title);
+    lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
+    lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
+    lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
 }
 
 // ---- transit --------------------------------------------------------------------------------
