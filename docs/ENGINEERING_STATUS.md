@@ -47,6 +47,9 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   from `app/win-build.sh` (web_page and the lib's tests don't start in WSL), and the Lights page
   in `Bureau.exe`: reorder, hide, a group's name refused while typed, a new group's id made from
   its name, an empty group refused at save, the stale line after a hand edit.
+- **The skipped version lives in `companion_update`**: `update_state.rs` (a key/value file with
+  one file, one key and one caller) is folded into it; `update-state.json`'s name, format, 16 KiB
+  cap and foreign keys are kept, and its tests moved with it.
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 

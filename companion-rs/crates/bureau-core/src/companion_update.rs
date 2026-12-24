@@ -10,24 +10,41 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::atomic;
 use crate::releases::{self, Release, ReleaseError};
 use crate::selfupdate::{self, Launch, NO_PUBLISHER, Started, UPDATE_HINT, UpdateError};
-use crate::update_state::{self, COMPANION_FILE};
 use crate::web::Web;
 
 // ---- the skipped version ---------------------------------------------------------------
 
-/// The version a person chose to skip, from `update-state.json` in the config folder.
+/// Where the skipped version is kept, in the config folder: `{"skipped": "<version>"}`. The name
+/// and format are fixed (existing users' files must keep working); other keys are kept.
+const STATE_FILE: &str = "update-state.json";
+/// The file holds a version; one bigger than this is not ours.
+const STATE_LIMIT: u64 = 16 * 1024;
+
+/// The state file as a JSON object; empty when it is missing, too big, not JSON or not an object.
+fn state(dir: &Path) -> Value {
+    crate::text::read_capped(&dir.join(STATE_FILE), STATE_LIMIT)
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(Default::default()))
+}
+
+/// The version a person chose to skip.
 pub fn skipped(dir: &Path) -> Option<String> {
-    update_state::read(dir, COMPANION_FILE)
+    state(dir)
         .get("skipped")
         .and_then(Value::as_str)
         .map(str::to_string)
 }
 
-/// Remembers `version` as skipped: it is not offered again.
+/// Remembers `version` as skipped: it is not offered again. The file's other keys are kept and
+/// it is replaced atomically.
 pub fn skip(dir: &Path, version: &str) -> std::io::Result<()> {
-    update_state::set(dir, COMPANION_FILE, "skipped", Value::from(version))
+    let mut state = state(dir);
+    state["skipped"] = Value::from(version);
+    atomic::write(&dir.join(STATE_FILE), state.to_string().as_bytes())
 }
 
 // ---- the check -------------------------------------------------------------------------
@@ -283,14 +300,22 @@ mod tests {
         .unwrap();
         assert_eq!(skipped(dir.path()).as_deref(), Some("0.4.0"));
         skip(dir.path(), "0.5.0").unwrap();
+        let on_disk = || std::fs::read_to_string(dir.path().join("update-state.json")).unwrap();
         assert_eq!(
-            update_state::read(dir.path(), COMPANION_FILE),
+            serde_json::from_str::<Value>(&on_disk()).unwrap(),
             serde_json::json!({"skipped": "0.5.0", "seen": 3})
         );
-        for not_a_version in [r#"{"skipped": 4}"#, "[1,2]", "garbage"] {
-            std::fs::write(dir.path().join("update-state.json"), not_a_version).unwrap();
-            assert_eq!(skipped(dir.path()), None, "{not_a_version}");
+        let big = format!(
+            "{{\"skipped\":\"0.4.0\",\"pad\":\"{}\"}}",
+            "x".repeat(16 * 1024)
+        );
+        for not_ours in [r#"{"skipped": 4}"#, "[1,2]", "garbage", "", big.as_str()] {
+            std::fs::write(dir.path().join("update-state.json"), not_ours).unwrap();
+            assert_eq!(skipped(dir.path()), None, "{not_ours:.20}");
         }
+        // A file that wasn't ours is replaced by one that is, in the same format.
+        skip(dir.path(), "0.6.0").unwrap();
+        assert_eq!(on_disk(), r#"{"skipped":"0.6.0"}"#);
     }
 
     #[test]
