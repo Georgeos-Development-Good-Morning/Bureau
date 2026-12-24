@@ -61,7 +61,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   `lv_obj_move_foreground` by hand. A number or text that two places show (lights on, websites down,
   the computer's meters, today's weather, a countdown's days): its view (`ui_summary.c`,
   `ui_computer_view.c`, `ui_weather_view.c`, `ui_countdown_days` in `ui_text.c`), asked by every
-  place; a value asked for on the board and awaiting the computer (Music's seek, volume): `ui_pending.c`.
+  place; a value asked for on the board and awaiting the computer (Music's seek, volume): `ui_pending.c`;
+  a tap on an item of a list a message can reorder: hold its id on the press, look it up on the click (`ui_held.c`).
   Each is pure with a host test; the sim's scenarios show it.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`; who may sign in: `pair_book.c`, not `pair.c`. A new kind of light: a
@@ -99,6 +100,9 @@ firmware/sim/sweep.sh --bless    # after a UI change you meant: rewrite renders.
 # Firmware (needs ESP-IDF v6.1; built with 6.1.1)
 cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 ```
+
+CI adds `--locked` to clippy and the tests, so commit a changed `Cargo.lock`. Its Windows job also
+installs, updates and uninstalls with the real setup (`companion-rs/installer/test/run.ps1`).
 
 On Windows run cargo in WSL: antivirus blocks cargo's build-script exes.
 

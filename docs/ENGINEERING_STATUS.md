@@ -1,8 +1,22 @@
 # Engineering status
 
-Last updated 2026-12-22. Nothing below has been run on a physical board unless it
+Last updated 2026-12-24. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
+
+## Fixes from the review of `main...dev` (2026-12-24)
+
+Host tests, the simulator (no render changed), an ESP-IDF build and the companion's tests; nothing here has met
+the board. Behaviour is meant to be as it was, but for the command names.
+
+- **Every text names the command that exists** on this computer: `claude-setup`, `omp-setup`, `govee-scan`,
+  `pair` and `doctor` still wrote `bureau ...` by hand where the installed program is `bureau-cli`. A test reads the sources for it.
+- **Bluetooth lights keep their state in `light_state::Light`** and take their turns from its `Turns`, as the
+  LAN lights do; the second copy of those rules in `govee_ble.rs` is gone. Board check owed: tap a Bluetooth light twice quickly.
+- **The tap ledger is asked by light id** (`ui_taps.h`); only its repaint masks are by place. Lights, GitHub,
+  shortcuts and Agents hold a press through one `ui_held.c`.
+- One keyed map (`per_key.rs`) under the feeds' and the lights' turns; `Lyrics::look` is one question instead of two.
+- PROTOCOL.md says what a reinstalled version comes to and what a countdown's `date` is for.
 
 ## Fixes from the whole-repository review (2026-12-22)
 

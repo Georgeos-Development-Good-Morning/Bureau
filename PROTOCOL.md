@@ -628,6 +628,11 @@ left out, so it is never negative. An event without a `days` number is shown wit
 a character boundary; the companion fits titles to those 63 bytes itself (at a whole
 character), so what it sends is what the board shows.
 
+`date` (`YYYY-MM-DD`, the event's own day; optional) lets the board count the days itself once its clock is
+set, so "Tomorrow" becomes "Today" at its own midnight, also with the PC off. An event whose `date` has
+passed shows "—" until the next message leaves it out. Without a whole `date`, or before the clock is set,
+the board shows `days`.
+
 ### `uptime`
 
 ```json
@@ -1128,6 +1133,7 @@ So a companion that follows an update asks (`hello` with `yield`, then closes) u
 | Another version, after the restart | Gone back |
 | The new version, no `trial` | Installed; this firmware doesn't say whether it is kept |
 | `busy` without `firmware`, or nothing until the companion gives up | Unknown, never success |
+| The version it ran before too (a reinstall), and no `trial: true` was seen since | Unknown, never success: the old image says the same |
 
 ## Debug pages (HTTP)
 

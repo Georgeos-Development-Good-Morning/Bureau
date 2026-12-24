@@ -102,7 +102,7 @@ Firmware that is running but not kept yet: a new image the board booted and has 
 _Avoid_: pending update, unconfirmed build, beta
 
 **Tap ledger**:
-The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Entries are keyed by the light's id, not by its place in the list, so a list that changes under a finger (a light hidden, one added) moves the tap with its light; a card or chip acts on the id it showed when the finger went down (`ui_taps_hold`). Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
+The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Entries are keyed by the light's id, not by its place in the list, so a list that changes under a finger (a light hidden, one added) moves the tap with its light; a card or chip acts on the id it showed when the finger went down (`ui_taps_hold`, by `ui_held.c` like every other list). Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
 _Avoid_: request queue, pending flags
 
 **Computer view**:
