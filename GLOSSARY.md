@@ -248,7 +248,7 @@ The one way to one kind of internet host (releases, a service, a calendar, a wat
 _Avoid_: HTTP client, fetcher, API wrapper
 
 **Section reader**:
-The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`, `[media]`, `[countdowns]`, `[internet]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`, `[media]`, `[countdowns]`, `[internet]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it. `Config` keeps the tables private: the layout (`Config::light_layout`), the shortcut entries, which sections are written and every section are asked of it by name.
 _Avoid_: config parser, loader, `from_table`
 
 **Note**:

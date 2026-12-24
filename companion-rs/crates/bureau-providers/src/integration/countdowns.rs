@@ -31,7 +31,7 @@ impl CountdownsIntegration {
     fn report_of(cfg: &Config, config: &CountdownConfig, notes: Vec<String>) -> Report {
         let report = if !config.urls.is_empty() || !config.events.is_empty() {
             Report::on(NAME, vec![counted(config.urls.len(), config.events.len())])
-        } else if cfg.rest.contains_key("countdowns") {
+        } else if cfg.has_section("countdowns") {
             Report::unavailable(
                 NAME,
                 "nothing to count down to: no calendar feed and no date",

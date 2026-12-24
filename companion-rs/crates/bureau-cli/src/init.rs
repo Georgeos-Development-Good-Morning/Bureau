@@ -66,8 +66,7 @@ mod tests {
         // Four sample shortcuts; everything else is commented out.
         let shortcuts = cfg.shortcuts(&mut Vec::new());
         assert_eq!(shortcuts.len(), 4);
-        let mut sections: Vec<&String> = cfg.rest.keys().collect();
-        sections.sort();
+        let sections = cfg.sections();
         assert_eq!(
             sections,
             ["board", "shortcuts"],

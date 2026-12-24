@@ -50,6 +50,10 @@ The companion's tests, fmt and clippy; nothing here has met the board.
 - **The skipped version lives in `companion_update`**: `update_state.rs` (a key/value file with
   one file, one key and one caller) is folded into it; `update-state.json`'s name, format, 16 KiB
   cap and foreign keys are kept, and its tests moved with it.
+- **`Config.rest` is private**: the layout (`Config::light_layout`), the shortcut entries
+  (`shortcut_entries`), which sections are written (`sections`, `has_section`) and the Claude
+  folders (`ClaudeConfig::from_config(&Config, dir)`) are asked of the config; `light_layout::of_rest`
+  and `lights::lights` are crate-only. No behaviour change.
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 

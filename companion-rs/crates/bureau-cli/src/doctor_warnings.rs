@@ -124,7 +124,7 @@ pub fn weak_signal(report: &BoardReport, now: f64) -> Option<String> {
 /// still finds them; this says why, and what to do when one doesn't answer.
 pub fn vpn_multicast(cfg: &Config, adapter: Option<&Interface>) -> Option<String> {
     let adapter = adapter.filter(|a| a.looks_like_vpn())?;
-    let (lights, _) = bureau_core::lights::lights(&cfg.rest);
+    let (lights, _) = cfg.lights();
     if !lights.iter().any(|l| l.kind == "govee" && l.ip.is_empty()) {
         return None;
     }

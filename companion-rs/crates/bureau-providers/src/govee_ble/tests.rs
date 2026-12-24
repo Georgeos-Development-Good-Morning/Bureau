@@ -781,9 +781,9 @@ fn a_bluetooth_light_in_a_group_is_driven_like_the_others() {
                 [[lights]]\nid = \"lamp\"\nname = \"Lamp\"\nkind = \"govee-ble\"\naddress = \"a4:c1:38:12:34:99\"\nsku = \"H6102\"\n\n\
                 [[light_groups]]\nid = \"both\"\nname = \"Both\"\nmembers = [\"strip\", \"lamp\"]\n";
     let cfg = bureau_core::config::parse(text).unwrap();
-    let (configs, skipped) = bureau_core::lights::lights(&cfg.rest);
+    let (configs, skipped) = cfg.lights();
     assert!(skipped.is_empty(), "{skipped:?}");
-    let layout = bureau_core::light_layout::of_rest(&cfg.rest).unwrap();
+    let layout = cfg.light_layout().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let ble = Arc::new(GoveeBle::with_timings(Arc::new(radio.clone()), FAST));
     let lights = Lights::with_layout(

@@ -178,7 +178,7 @@ fn secret_lines<S: CredentialStore>(secrets: &Secrets<S>) -> Vec<String> {
 fn spool_lines(dir: &Path, cfg: &Config) -> Vec<String> {
     use bureau_core::claude_tracker::{ClaudeConfig, NoFocus, Tracker};
     let tracker = Tracker::new(
-        ClaudeConfig::from_config(&cfg.rest, dir),
+        ClaudeConfig::from_config(cfg, dir),
         std::sync::Arc::new(NoFocus),
     );
     tracker

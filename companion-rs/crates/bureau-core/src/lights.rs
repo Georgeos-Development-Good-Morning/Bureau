@@ -96,7 +96,7 @@ fn entry(t: &toml::Table) -> LightConfig {
 /// text is logged). A light whose id the board would drop (over 23 bytes, control characters)
 /// is left out: it would never show. A table with no `id` is left out too (Python refused the
 /// whole file there; the log says which one).
-pub fn lights(rest: &toml::Table) -> (Vec<LightConfig>, Vec<String>) {
+pub(crate) fn lights(rest: &toml::Table) -> (Vec<LightConfig>, Vec<String>) {
     let (mut out, mut skipped) = (Vec::new(), Vec::new());
     let Some(toml::Value::Array(items)) = rest.get("lights") else {
         return (out, skipped);
@@ -620,13 +620,13 @@ mod tests {
     #[test]
     fn usable_keeps_what_check_passes_and_names_the_rest() {
         let cfg = parse("[[lights]]\nid = \"a\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n[[lights]]\nid = \"b\"\nkind = \"govee\"\nip = \"x\"\n").unwrap();
-        let (ok, why) = usable(&lights(&cfg.rest).0);
+        let (ok, why) = usable(&cfg.lights().0);
         assert_eq!(ok.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(why, ["light b: its ip is not an address"]);
     }
 
     fn known(text: &str) -> Known {
-        Known::read(&parse(text).unwrap().rest)
+        Known::read(&text.parse().unwrap())
     }
 
     #[test]
@@ -753,7 +753,7 @@ off = "Bed off"
 "#,
         )
         .unwrap();
-        let (list, skipped) = lights(&cfg.rest);
+        let (list, skipped) = cfg.lights();
         assert!(skipped.is_empty());
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].device, "1F:80:C5:32:32:36:72:4E");
@@ -782,7 +782,7 @@ off = "Bed off"
         .iter()
             .map(|(id, name)| format!("[[lights]]\nid = \"{id}\"\nname = \"{name}\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n"))
             .collect();
-        let (list, skipped) = lights(&parse(&toml).unwrap().rest);
+        let (list, skipped) = parse(&toml).unwrap().lights();
         assert_eq!(list.len(), 1);
         assert_eq!(skipped.len(), 3);
         assert!(
@@ -801,19 +801,17 @@ off = "Bed off"
 
     #[test]
     fn a_table_with_no_id_is_skipped_not_fatal() {
-        let (list, skipped) = lights(&parse("[[lights]]\nkind = \"govee\"\n").unwrap().rest);
+        let (list, skipped) = parse("[[lights]]\nkind = \"govee\"\n").unwrap().lights();
         assert!(list.is_empty());
         assert_eq!(skipped.len(), 1);
-        assert_eq!(lights(&parse("").unwrap().rest), (vec![], vec![]));
+        assert_eq!(parse("").unwrap().lights(), (vec![], vec![]));
     }
 
     #[test]
     fn a_scene_button_is_an_apple_light_with_one_shortcut() {
-        let (list, _) = lights(
-            &parse("[[lights]]\nid = \"m\"\nkind = \"apple\"\nshortcut = \"Movie\"\n")
-                .unwrap()
-                .rest,
-        );
+        let (list, _) = parse("[[lights]]\nid = \"m\"\nkind = \"apple\"\nshortcut = \"Movie\"\n")
+            .unwrap()
+            .lights();
         assert!(list[0].is_scene());
     }
 }

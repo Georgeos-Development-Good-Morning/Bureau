@@ -247,7 +247,7 @@ pub fn parse(rest: &toml::Table, lights: &[LightConfig]) -> Result<Layout, Strin
 }
 
 /// The layout of a loaded config's `rest` (no `[[lights]]` the board would drop are counted).
-pub fn of_rest(rest: &toml::Table) -> Result<Layout, String> {
+pub(crate) fn of_rest(rest: &toml::Table) -> Result<Layout, String> {
     parse(rest, &crate::lights::lights(rest).0)
 }
 
@@ -479,7 +479,7 @@ pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, WriteE
     if hidden {
         // The file as it is now, not the layout in memory (a hand edit may have changed it).
         let cfg = config::parse(&out).map_err(|e| Refused(e.to_string()))?;
-        let layout = of_rest(&cfg.rest).map_err(Refused)?;
+        let layout = cfg.light_layout().map_err(Refused)?;
         if layout.entry(id).is_none() {
             return Err(WriteError::UnknownId);
         }
@@ -628,7 +628,8 @@ pub fn write_layout(
     written(edit(path, IfMissing::Empty, |text| {
         if let Some(base) = base {
             let now = config::parse(text).map_err(|e| WriteError::Refused(e.to_string()))?;
-            if of_rest(&now.rest)
+            if now
+                .light_layout()
                 .map_err(WriteError::Refused)?
                 .fingerprint()
                 != base
@@ -661,7 +662,7 @@ mod tests {
         let cfg = config::parse(&format!("{}{extra}", lights(&["a", "b", "c", "d"])));
         // `config::parse` runs the same check, so a refusal may come from there.
         cfg.map_err(|e| e.to_string())
-            .and_then(|c| of_rest(&c.rest))
+            .and_then(|c| c.light_layout())
     }
 
     fn ids(l: &Layout) -> Vec<&str> {
@@ -720,7 +721,7 @@ mod tests {
             lights(&refs)
         ))
         .unwrap();
-        let l = of_rest(&cfg.rest).unwrap();
+        let l = cfg.light_layout().unwrap();
         assert_eq!(l.entries().len(), 9);
         let shown: Vec<&str> = l.shown().iter().map(|e| e.id.as_str()).collect();
         assert_eq!(shown, ["l0", "l3", "l4", "l5", "l6", "l7"]);
@@ -817,7 +818,7 @@ mod tests {
             lights(&refs)
         ))
         .unwrap();
-        assert_eq!(of_rest(&cfg.rest).unwrap().entries().len(), 1);
+        assert_eq!(cfg.light_layout().unwrap().entries().len(), 1);
     }
 
     #[test]
@@ -895,14 +896,14 @@ mod tests {
             "{out}"
         );
         let cfg = config::parse(&out).unwrap();
-        let l = of_rest(&cfg.rest).unwrap();
+        let l = cfg.light_layout().unwrap();
         assert_eq!(ids(&l), ["pair"]);
         assert_eq!(l.groups, edit.groups);
         // an empty edit takes the groups away again
         let cleared = apply_layout(&out, &LayoutEdit::default()).unwrap();
         assert!(!cleared.contains("light_groups"), "{cleared}");
         assert_eq!(
-            ids(&of_rest(&config::parse(&cleared).unwrap().rest).unwrap()),
+            ids(&config::parse(&cleared).unwrap().light_layout().unwrap()),
             ["a", "b"]
         );
     }
@@ -1003,7 +1004,7 @@ mod edit_tests {
         let out = apply_hidden(&out, "b", false).unwrap();
         assert!(out.contains("# the attic"), "{out}");
         let cfg = config::parse(&out).unwrap();
-        assert_eq!(of_rest(&cfg.rest).unwrap().board.hidden, ["a", "c"]);
+        assert_eq!(cfg.light_layout().unwrap().board.hidden, ["a", "c"]);
         // a whole-layout write that only takes an entry off keeps them too
         let edit = LayoutEdit {
             hidden: vec!["a".into()],
@@ -1039,7 +1040,7 @@ mod edit_tests {
 
     fn fingerprint_of(path: &Path) -> String {
         let cfg = config::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        of_rest(&cfg.rest).unwrap().fingerprint()
+        cfg.light_layout().unwrap().fingerprint()
     }
 
     fn hiding(ids: &[&str]) -> LayoutEdit {
@@ -1126,7 +1127,7 @@ mod edit_tests {
         setter.join().unwrap();
         let cfg = config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(cfg.board.tls_port, 8039, "the last settings write is kept");
-        let l = of_rest(&cfg.rest).unwrap();
+        let l = cfg.light_layout().unwrap();
         let hidden = l.entries().iter().filter(|e| e.hidden).count();
         assert_eq!(hidden, 40, "every hide is kept");
     }

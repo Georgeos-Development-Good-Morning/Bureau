@@ -335,8 +335,8 @@ mod tests {
     #[test]
     fn config_turns_it_off_or_points_it_elsewhere() {
         let read = |text: &str| {
-            let rest: toml::Table = toml::from_str(text).unwrap();
-            super::super::ClaudeConfig::from_config(&rest, Path::new("/cfg")).t3_logs
+            let config = crate::config::parse(text).unwrap();
+            super::super::ClaudeConfig::from_config(&config, Path::new("/cfg")).t3_logs
         };
         assert_eq!(
             read("[claude]\nenabled = true\nusage_from_t3 = false\n"),

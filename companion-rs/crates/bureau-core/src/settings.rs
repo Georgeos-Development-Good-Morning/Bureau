@@ -484,10 +484,7 @@ firmware = true # keep
             "{text}"
         );
         let cfg = config::parse(&text).unwrap();
-        assert_eq!(
-            light_layout::of_rest(&cfg.rest).unwrap().groups,
-            edit.groups
-        );
+        assert_eq!(cfg.light_layout().unwrap().groups, edit.groups);
         // the same rules as start-up: a refused layout leaves the file as it was
         let bad = LayoutEdit {
             groups: vec![group(&["a", "zz"])],

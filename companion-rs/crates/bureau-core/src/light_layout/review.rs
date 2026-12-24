@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{LayoutEdit, MAX_MEMBERS, STALE_NOTE, apply_layout, id_problem, name_problem, of_rest};
+use super::{LayoutEdit, MAX_MEMBERS, STALE_NOTE, apply_layout, id_problem, name_problem};
 use crate::board_slots;
 use crate::config;
 use crate::lights::MAX_LIGHTS;
@@ -69,8 +69,8 @@ pub fn review(
     base: Option<&str>,
 ) -> Result<LayoutReview, String> {
     let cfg = config::parse(text).map_err(|e| e.to_string())?;
-    let lights = crate::lights::lights(&cfg.rest).0;
-    let now = of_rest(&cfg.rest).map(|l| l.fingerprint()).ok();
+    let lights = cfg.lights().0;
+    let now = cfg.light_layout().map(|l| l.fingerprint()).ok();
     let stale = base
         .filter(|base| now.as_deref() != Some(*base))
         .map(|_| STALE_NOTE.to_string());
@@ -234,7 +234,9 @@ mod tests {
     }
 
     fn base(text: &str) -> String {
-        of_rest(&config::parse(text).unwrap().rest)
+        config::parse(text)
+            .unwrap()
+            .light_layout()
             .unwrap()
             .fingerprint()
     }

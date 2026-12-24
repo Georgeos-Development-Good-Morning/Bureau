@@ -189,8 +189,8 @@ impl ClaudeConfig {
 
     /// The `[claude]` of config.toml (`config::claude` reads it, and has the notes), with the
     /// folders it stands for. `dir` is the config folder.
-    pub fn from_config(rest: &toml::Table, dir: &Path) -> Self {
-        let section = crate::config::claude::read(rest, &mut Vec::new());
+    pub fn from_config(config: &crate::config::Config, dir: &Path) -> Self {
+        let section = config.claude(&mut Vec::new());
         let mut cfg = Self::new(spool_dir(dir));
         if !section.enabled {
             cfg.enabled = false;
@@ -940,8 +940,7 @@ mod tests {
     }
 
     fn cfg_of(text: &str) -> ClaudeConfig {
-        let table: toml::Table = text.parse().unwrap();
-        ClaudeConfig::from_config(&table, Path::new("/cfg"))
+        ClaudeConfig::from_config(&crate::config::parse(text).unwrap(), Path::new("/cfg"))
     }
 
     #[test]

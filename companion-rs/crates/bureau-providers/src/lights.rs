@@ -1431,8 +1431,8 @@ mod group_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), &text).unwrap();
         let cfg = bureau_core::config::parse(&text).unwrap();
-        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
-        let layout = light_layout::of_rest(&cfg.rest).unwrap();
+        let (configs, _) = cfg.lights();
+        let layout = cfg.light_layout().unwrap();
         let fake = Arc::new(fake);
         let lights = Lights::with_layout(
             configs,
@@ -1664,7 +1664,7 @@ mod group_tests {
             + "\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n";
         std::fs::write(w.dir.path().join("config.toml"), &text).unwrap();
         let cfg = bureau_core::config::parse(&text).unwrap();
-        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
+        let (configs, _) = cfg.lights();
         let l = Lights::with_layout(
             configs,
             vec![Arc::new(Fake::default())],
@@ -1809,8 +1809,8 @@ mod group_tests {
     fn a_light_the_build_cannot_use_leaves_its_group() {
         let text = "[[lights]]\nid = \"a\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n[[lights]]\nid = \"b\"\nkind = \"govee\"\n[[light_groups]]\nid = \"g\"\nmembers = [\"a\", \"b\"]\n";
         let cfg = bureau_core::config::parse(text).unwrap();
-        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
-        let layout = light_layout::of_rest(&cfg.rest).unwrap();
+        let (configs, _) = cfg.lights();
+        let layout = cfg.light_layout().unwrap();
         struct Strict(Fake);
         impl LightKind for Strict {
             fn kind(&self) -> &'static str {

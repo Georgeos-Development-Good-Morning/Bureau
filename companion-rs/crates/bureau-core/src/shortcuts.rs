@@ -399,8 +399,8 @@ target = "SECRET"
         }
         assert_eq!(notes.len(), 5, "{notes:?}");
         assert!(!notes.join("").contains("SECRET"), "{notes:?}");
-        assert!(!format!("{:?}", read(&cfg.rest)).contains("SECRET"));
-        let five = &read(&cfg.rest)[3];
+        assert!(!format!("{:?}", cfg.shortcut_entries()).contains("SECRET"));
+        let five = &cfg.shortcut_entries()[3];
         assert_eq!((five.id.as_str(), five.label.as_str()), ("5", "Five"));
         assert!(five.shortcut.is_none());
     }
@@ -410,7 +410,7 @@ target = "SECRET"
         let many: String = (1..=18)
             .map(|i| format!("[[shortcuts]]\nid = \"s{i}\"\nkind = \"lock\"\n"))
             .collect();
-        let entries = read(&parse(&many).unwrap().rest);
+        let entries = parse(&many).unwrap().shortcut_entries();
         assert_eq!(entries.len(), 18);
         assert!(entries[..16].iter().all(|e| e.note.is_none()));
         assert_eq!(

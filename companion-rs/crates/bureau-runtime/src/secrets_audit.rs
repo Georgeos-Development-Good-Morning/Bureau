@@ -593,7 +593,7 @@ async fn govee_scenes(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
         };
         govee_cloud(&cfg, &outside).expect("the Govee cloud is made")
     };
-    let (configs, _) = bureau_core::lights::lights(&cfg.rest);
+    let (configs, _) = cfg.lights();
     let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
     let control = dead.local_addr().unwrap().port();
     drop(dead); // nothing listens: the LAN commands go nowhere

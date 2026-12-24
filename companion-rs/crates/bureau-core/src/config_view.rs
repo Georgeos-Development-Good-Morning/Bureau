@@ -10,7 +10,6 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::config::transit::TransitSource;
-use crate::light_layout;
 use crate::lights::MAX_LIGHTS;
 use crate::secrets;
 use crate::settings;
@@ -129,8 +128,8 @@ pub struct ConfigView {
 
 /// The layout of the file's lights. A file `config::load` accepted has a readable one; if it is
 /// not, the window gets an empty layout and the reason.
-fn layout_view(rest: &toml::Table) -> LayoutView {
-    let layout = match light_layout::of_rest(rest) {
+fn layout_view(cfg: &Config) -> LayoutView {
+    let layout = match cfg.light_layout() {
         Ok(l) => l,
         Err(why) => {
             return LayoutView {
@@ -141,7 +140,7 @@ fn layout_view(rest: &toml::Table) -> LayoutView {
             };
         }
     };
-    let (configured, _skipped) = crate::lights::lights(rest);
+    let (configured, _skipped) = cfg.lights();
     // Saving writes back what the window was shown. So anything this view cuts (lights past
     // MAX_LISTED) or cleans (`printable(name, 64)` drops characters and clips) must stop a save,
     // or the save would quietly rewrite the file.
@@ -232,8 +231,8 @@ pub fn host_of(url: &str) -> String {
 impl ConfigView {
     /// `saved(name)` says whether the secret `name` is in the keychain or the environment.
     pub fn new(cfg: &Config, saved: &dyn Fn(&str) -> bool) -> Self {
-        let rest = &cfg.rest;
-        let shortcuts = crate::shortcuts::read(rest)
+        let shortcuts = cfg
+            .shortcut_entries()
             .into_iter()
             .take(MAX_LISTED)
             .map(|e| ShortcutView {
@@ -311,7 +310,7 @@ impl ConfigView {
         Self {
             shortcuts,
             lights,
-            layout: layout_view(rest),
+            layout: layout_view(cfg),
             github,
             transit: TransitView {
                 source: source.label(),

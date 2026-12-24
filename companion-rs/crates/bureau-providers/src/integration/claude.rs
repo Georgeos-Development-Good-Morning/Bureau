@@ -73,7 +73,7 @@ impl ClaudeIntegration {
         if !report.is_on() {
             return (report, None);
         }
-        let config = ClaudeConfig::from_config(&cfg.rest, outside.dir);
+        let config = ClaudeConfig::from_config(cfg, outside.dir);
         let flash = FlashLights::new(lights, config.flash_lights.clone(), config.usage_alert_pct);
         let claude = Arc::new(Claude::new(config, outside.os.focus.clone()));
         claude.start();

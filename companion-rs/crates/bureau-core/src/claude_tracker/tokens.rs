@@ -761,8 +761,8 @@ mod tests {
     #[test]
     fn config_turns_them_off() {
         let read = |text: &str| {
-            let rest: toml::Table = toml::from_str(text).unwrap();
-            super::super::ClaudeConfig::from_config(&rest, Path::new("/cfg")).transcripts
+            let config = crate::config::parse(text).unwrap();
+            super::super::ClaudeConfig::from_config(&config, Path::new("/cfg")).transcripts
         };
         assert_eq!(
             read("[claude]\nenabled = true\ntoken_stats = false\n"),
