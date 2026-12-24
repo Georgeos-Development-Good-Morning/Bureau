@@ -113,3 +113,8 @@ void ui_internet_view(const ui_internet_t *d, int since_msg, int act, ui_interne
     data_text(v->today, sizeof(v->today), d->today_mb);
     data_text(v->month, sizeof(v->month), d->month_mb);
 }
+
+bool ui_internet_offline(const ui_model_t *m)
+{
+    return (m->caps & CAP_INTERNET) && m->internet_tick && m->internet.online == 0;
+}

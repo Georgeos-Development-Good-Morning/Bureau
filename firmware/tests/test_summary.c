@@ -6,6 +6,7 @@
 
 #include "ui.h"
 #include "ui_agents.h"
+#include "ui_claude_view.h"
 #include "ui_light_view.h"
 #include "ui_model.h"
 #include "ui_summary.h"
@@ -121,11 +122,43 @@ static void test_agents_tile(void)
     CHECK(ui_summary_agents_tile() == 0);
 }
 
+// Home's agents tile and the Agents line on "All apps" say the same thing about the same session,
+// but for a finished turn while others work: the line then counts the working ones.
+static void test_tile_and_line_agree(void)
+{
+    static const int STATES[] = {UI_CLAUDE_WORKING, UI_CLAUDE_PERMISSION, UI_CLAUDE_INPUT, UI_CLAUDE_DONE,
+                                 UI_CLAUDE_QUESTION};
+    static const int AGES[] = {10, UI_CLAUDE_INPUT_FRESH_S + 60};  // a fresh and a stale finished turn
+    char b[32];
+    for (int a = 0; a < 5; a++)
+        for (int k = 0; k < 5; k++)
+            for (int age = 0; age < 2; age++) {
+                reset();
+                g_ui.claude.n_sessions = 2;
+                g_ui.claude.sessions[0].state = STATES[a];
+                g_ui.claude.sessions[1].state = STATES[k];
+                g_ui.claude.sessions[0].age_s = g_ui.claude.sessions[1].age_s = AGES[age];
+                int i = ui_summary_agents_tile();
+                ui_app_line(UI_TAB_CLAUDE, 0, b, sizeof(b));
+                if (i < 0) {
+                    CHECK(strcmp(b, "Needs you") != 0 && strcmp(b, "Your turn") != 0);
+                    continue;
+                }
+                ui_claude_tile_view_t t;
+                ui_claude_tile_view(&g_ui.claude.sessions[i], ui_claude_age(g_ui.claude.sessions[i].age_s), &t);
+                int working = (STATES[a] == UI_CLAUDE_WORKING) + (STATES[k] == UI_CLAUDE_WORKING);
+                char want[16];
+                snprintf(want, sizeof(want), "%d working", working);  // a finished turn hides no work
+                CHECK(strcmp(b, t.blocked ? "Needs you" : working ? want : "Your turn") == 0);
+            }
+}
+
 int main(void)
 {
     test_lights();
     test_sites();
     test_agents_tile();
+    test_tile_and_line_agree();
     printf("summary: %d checks passed\n", checks);
     return 0;
 }

@@ -28,6 +28,7 @@
 #include "hub_proto.h"
 #include "mdns.h"
 #include "sdkconfig.h"
+#include "saver.h"
 #include "wifi_plan.h"
 #include "wifi_store.h"
 
@@ -37,9 +38,7 @@ static const char *TAG = "net";
 
 // EV_REQUEST: the set-up screen wants the radio now, so it cuts an attempt short. EV_SCREEN: it
 // opened or closed, which only ends a wait between rounds.
-// EV_SAVE: a write of the saved list failed outside this task (net_forget, net_flush), so the retry
-// is due sooner than the wait this task is in; it only wakes the waits, never cuts an attempt.
-enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2, EV_SCREEN = 1 << 3, EV_SAVE = 1 << 4 };
+enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2, EV_SCREEN = 1 << 3 };
 
 static volatile bool s_connected;
 static char s_ip[NET_IP_LEN];
@@ -50,9 +49,9 @@ static EventGroupHandle_t s_ev;
 // Guards everything below. Never held while calling into the UI.
 static SemaphoreHandle_t s_mx;
 static wifi_list_t s_list;
-// The saved list is a Pending save (wifi_store.h): written when it changes, and a write that
-// fails is tried again by the net task. Guarded by the lock with s_list.
-static wifi_save_t s_save = WIFI_SAVE_INIT;
+// The saved list is a Pending save of the saver (saver.h): written as soon as it changes, and a
+// write that fails is tried again by the saver.
+static int s_saver = -1;
 static char s_cur[NET_SSID_LEN];
 static bool s_ui_ready;
 static wifi_plan_t s_plan;
@@ -71,30 +70,24 @@ static void lock(void) { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
-// The list changed: written now. False: the write failed and is still pending (the net task tries
-// again). With the lock held; the flash write holds it, as the saves always have, and nothing in
-// here calls the UI.
-static bool save_list_locked(void)
+// The saver's write: the list as it is, with the lock held across the flash write, as the saves
+// always have been.
+static bool write_list(void *ctx)
 {
-    wifi_save_edited(&s_save, now_ms());
-    return wifi_save_flush(&s_save, &s_list, now_ms(), wifi_store_save);
+    (void)ctx;
+    lock();
+    bool ok = wifi_store_save(&s_list);
+    unlock();
+    return ok;
 }
 
-// A write that failed earlier is due: tried again. Called from the net task between its waits.
-static void retry_save(void)
+// The list changed: written now. False: the write failed and is still pending (the saver tries
+// again). Never with the lock held: the write takes it.
+static bool save_list(void)
 {
-    lock();
-    if (wifi_save_due_ms(&s_save, now_ms()) == 0) wifi_save_flush(&s_save, &s_list, now_ms(), wifi_store_save);
-    unlock();
-}
-
-// A wait of `ms` (or forever) that does not outlast the next retry of the write.
-static uint32_t wait_capped(uint32_t ms)
-{
-    lock();
-    uint32_t r = wifi_save_wait_ms(&s_save, now_ms(), ms);
-    unlock();
-    return r;
+    if (s_saver < 0) return write_list(NULL);  // no saver: written now, not tried again
+    saver_edited(s_saver);
+    return saver_flush(s_saver);
 }
 
 // ---- events ----------------------------------------------------------------------------------
@@ -273,8 +266,8 @@ static int keep(const wifi_try_t *t)
     bool wpa3 = esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.authmode == WIFI_AUTH_WPA3_PSK;
     lock();
     wifi_keep_t k = wifi_plan_connected(&s_plan, &s_list, t, wpa3);
-    bool ok = k == WIFI_KEEP_AS_IS || (k == WIFI_KEEP_SAVE && save_list_locked());
     unlock();
+    bool ok = k == WIFI_KEEP_AS_IS || (k == WIFI_KEEP_SAVE && save_list());
     return ok ? NET_JOIN_OK : NET_JOIN_NOT_SAVED;
 }
 
@@ -358,21 +351,11 @@ static uint32_t hold_ms(void)
     return ms;
 }
 
-// Waits `ms` for the set-up screen (EV_REQUEST, EV_SCREEN). A retry of the list's write falling due,
-// or a failed write elsewhere (EV_SAVE), wakes it only to retry: the wait goes on to its end.
+// Waits `ms` for the set-up screen (EV_REQUEST, EV_SCREEN).
 static void wait_between_rounds(uint32_t ms)
 {
-    const uint32_t end = now_ms() + ms;
-    for (;;) {
-        xEventGroupClearBits(s_ev, EV_SAVE);
-        retry_save();
-        int32_t left = (int32_t)(end - now_ms());
-        if (left <= 0) break;
-        // + 1: never short of a tick.
-        EventBits_t got = xEventGroupWaitBits(s_ev, EV_REQUEST | EV_SCREEN | EV_SAVE, pdFALSE, pdFALSE,
-                                              pdMS_TO_TICKS(wait_capped((uint32_t)left)) + 1);
-        if (got & (EV_REQUEST | EV_SCREEN)) break;
-    }
+    // + 1: never short of a tick.
+    xEventGroupWaitBits(s_ev, EV_REQUEST | EV_SCREEN, pdFALSE, pdFALSE, pdMS_TO_TICKS(ms) + 1);
     xEventGroupClearBits(s_ev, EV_SCREEN);
 }
 
@@ -406,15 +389,10 @@ static void net_task(void *arg)
     wifi_try_t t;
     for (;;) {
         serve_requests(&t);
-        xEventGroupClearBits(s_ev, EV_SAVE);
-        retry_save();
 
         if (s_connected) {
-            // Wait for the link to drop, or for the set-up screen; or for a failed write of the
-            // list to be due again.
-            uint32_t retry_in = wait_capped(UINT32_MAX);
-            EventBits_t got = xEventGroupWaitBits(s_ev, EV_DISCONNECTED | EV_REQUEST | EV_SAVE, pdFALSE, pdFALSE,
-                                                  retry_in == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(retry_in) + 1);
+            // Wait for the link to drop, or for the set-up screen.
+            EventBits_t got = xEventGroupWaitBits(s_ev, EV_DISCONNECTED | EV_REQUEST, pdFALSE, pdFALSE, portMAX_DELAY);
             if (got & EV_DISCONNECTED) {
                 xEventGroupClearBits(s_ev, EV_DISCONNECTED | EV_SCREEN);
                 ESP_LOGW(TAG, "wifi disconnected (reason %d)", s_reason);
@@ -479,6 +457,7 @@ void net_start(void)
     s_mx = xSemaphoreCreateMutex();
     s_ev = xEventGroupCreate();
     wifi_store_load(&s_list);
+    s_saver = saver_add("the saved Wi-Fi networks", 1000, false, false, write_list, NULL);
     wifi_plan_init(&s_plan, CONFIG_BUREAU_WIFI_SSID, CONFIG_BUREAU_WIFI_PASSWORD,
                    CONFIG_BUREAU_WIFI_SETUP_AFTER_S * 1000u, now_ms());
     ESP_LOGI(TAG, "%d saved network(s)", s_list.n);
@@ -605,20 +584,9 @@ bool net_forget(const char *ssid)
     lock();
     // Forgotten in the list at once; if the flash refuses it is written again by itself, and a
     // restart in between brings the network back (the caller says the change was not saved).
-    bool ok = wifi_list_forget(&s_list, ssid) && save_list_locked();
+    bool found = wifi_list_forget(&s_list, ssid);
     unlock();
-    if (!ok) xEventGroupSetBits(s_ev, EV_SAVE);  // the retry is due soon: wake the net task
-    return ok;
-}
-
-void net_flush(void)
-{
-    lock();
-    bool ok = wifi_save_flush(&s_save, &s_list, now_ms(), wifi_store_save);
-    unlock();
-    if (ok) return;
-    ESP_LOGW(TAG, "the saved Wi-Fi networks could not be written before the restart");
-    xEventGroupSetBits(s_ev, EV_SAVE);  // no restart after all (another save failed): keep trying
+    return found && save_list();
 }
 
 void net_ui_ready(void)

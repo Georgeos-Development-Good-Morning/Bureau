@@ -84,6 +84,13 @@ int shopping_count(void)
     return s_count;
 }
 
+int shopping_left(void)
+{
+    int left = 0;
+    for (int i = 0; i < s_count; i++) left += !s_items[i].done;
+    return left;
+}
+
 const shop_item_t *shopping_item(int index)
 {
     return index >= 0 && index < s_count ? &s_items[index] : NULL;

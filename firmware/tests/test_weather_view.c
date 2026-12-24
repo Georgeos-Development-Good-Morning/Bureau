@@ -253,12 +253,30 @@ static void test_unknown(void)
     CHECK(c.set && c.ymd == 20261128 && c.minutes == 990 && c.wday == 6);
 }
 
+// "All apps": the temperature and the conditions, from the same view as Home and the page.
+static void test_line(void)
+{
+    memset(&g_ui, 0, sizeof(g_ui));
+    char b[48];
+    ui_weather_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "") == 0);  // no forecast: nothing said
+    g_ui.weather.valid = true;
+    g_ui.weather.temp = -3.4f;
+    g_ui.weather.code = 73;
+    ui_weather_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "-3\xC2\xB0 Snow") == 0);
+    g_ui.weather.code = -1;  // unknown conditions: the temperature alone, no dash after it
+    ui_weather_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "-3\xC2\xB0") == 0);
+}
+
 int main(void)
 {
     test_same_day();
     test_after_midnight();
     test_no_clock();
     test_unknown();
+    test_line();
     printf("weather_view: %d checks passed\n", checks);
     return 0;
 }

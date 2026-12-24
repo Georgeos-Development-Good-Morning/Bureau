@@ -113,8 +113,12 @@ _Avoid_: stats logic, load model
 What the forecast says about today, worked out from the forecast, the board's clock and the units: today's entry (found by date, so after midnight it is the new day, and "—" when the forecast has none, never yesterday's), the hour that is "Now" (the latest entry not after the current hour), the next sun event, and every text (units, unknown conditions as "—"). Home's tile, Standby, the Weather page and "All apps" only paint it. Without a clock the first entry is today. Pure, in `ui_weather_view.c`.
 _Avoid_: forecast logic, weather model
 
+**Wi-Fi view**:
+How the board's own connection reads, worked out from what the radio says (connected, the network's name, the signal, the address): the name as one line, the bars (1-4), the words ("Fair signal"), whether it is weak (below -77 dBm: one bar, and only then Home's connect tile warns), Settings' line, the address or "—" (never "" or 0.0.0.0) and the hardware test's line. A signal of 0 is unknown: no "0 dBm", no bars. Home, Settings (Wi-Fi and About), the set-up screen's bars and the hardware test only paint it. Pure, in `ui_wifi_view.c`.
+_Avoid_: signal logic, RSSI thresholds
+
 **Summary**:
-What an app says about itself in more than one place (Home's tile, "All apps", the status line, a page header): how many lights are on (only of those that can say; never "0 on" when none can), how many websites are down, whether Home has an agents tile. Answered once, in `ui_summary.c`, so the numbers cannot disagree.
+What an app says about itself in more than one place (Home's tile, "All apps", the status line, a page header): how many lights are on (only of those that can say; never "0 on" when none can), how many websites are down, whether Home has an agents tile. Answered once, in `ui_summary.c`, so the numbers cannot disagree. Every other "All apps" line comes from its app's own view (`ui_github_line`, `ui_transit_line`, `ui_cv_line`, `ui_weather_line`, `ui_internet_offline`, `ui_claude_line`, which says what Home's agents tile says), and the shopping list's open items are `shopping_left()`, worded "to buy" everywhere; `ui_app_line` only picks the line.
 _Avoid_: counter, badge logic
 
 **Top layer**:
@@ -126,7 +130,7 @@ How a light reads on the board, worked out from the light in the model and its t
 _Avoid_: light state, light model, card logic
 
 **Claude view**:
-How the Agents page reads, worked out from the `claude` message in the model, the ages the page advanced and the time now: each meter's texts, value and tone and the forecast under it, the token chart's bars and day letters, each session row's chip, detail line and Show button, the header's count, the empty state's hint and a Show's toast. The page only paints it. Pure, in `ui_claude_view.c`.
+How the Agents page reads, worked out from the `claude` message in the model, the ages the page advanced and the time now: each meter's texts, value and tone and the forecast under it, the token chart's bars and day letters, each session row's chip, detail line and Show button, the header's count, the empty state's hint and a Show's toast; also Home's agents tile (the row's detail line without the agent, which is its caption) and the Agents line on "All apps". The page and the tile only paint it. Pure, in `ui_claude_view.c`.
 _Avoid_: usage logic, agents model
 
 **Ambient view**:
@@ -140,6 +144,10 @@ _Avoid_: bus logic, departures model
 **GitHub view**:
 How the GitHub page reads, worked out from the `github` message in the model and the time since it came: whether it shows the repositories, the older chart or why it is empty, the strip of totals, each repository's tile, the words and tones of CI, and whether the board's firmware is behind its release. It also says which repositories are failing (their default branch is), for the page and for Home's alert line alike. Pure, in `ui_github_view.c`.
 _Avoid_: repo model, GitHub logic
+
+**Agenda view**:
+How countdowns and watched websites read, worked out from the model and the time: each event's leaf, the words for when it is (today and tomorrow stand out; a weekday only once the clock is set, else "In 5 days"), its days left and their tones; each website's dot, time and words (down is "Not answering", a check the computer couldn't make is "Check failed" with no alarm, slow from 1 s), the card's chip; Home's tile (the next event, or how many sites answer, and none answering is "—", not "0 up") and the "All apps" line. The Agenda page and Home only paint it. Pure, in `ui_agenda_view.c`.
+_Avoid_: countdown logic, site status
 
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
@@ -256,7 +264,7 @@ An integration's key or the GitHub token, found by the secrets module: its envir
 _Avoid_: credential (the board token's record), API key store, password
 
 **Pending save**:
-When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings, the shopping list and the saved Wi-Fi networks each have one (the Wi-Fi list is written at once, and the net task retries a failure), and the pairing book one for an unpaired computer whose removal the flash refused; `ui_save_all()` writes all four before a restart and names the settings or the shopping list when that one did not work (the Wi-Fi list and the pairing book are only logged: they must not refuse the update that repairs the board). Pure, in `pending_save.c`; it holds neither the data nor a lock.
+When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (from its delay, doubling, at most a minute apart), an edit made during a write is still to come. The settings, the shopping list and the saved Wi-Fi networks each have one (the Wi-Fi list is written at once), and the pairing book one for an unpaired computer whose removal the flash refused. The rule is pure, in `pending_save.c`; one driver runs all four, the **saver** (`saver.c`): one task (its stack in internal RAM) writes each when due through its owner's write function, which copies the data under the owner's lock (the settings are copied on the UI task when changed), and `ui_save_all()` is `saver_flush_all()`, which names the settings or the shopping list when that one did not work (the Wi-Fi list and the pairing book are only logged: they must not refuse the update that repairs the board).
 _Avoid_: dirty flag, write-behind, autosave
 
 **Wi-Fi plan**:

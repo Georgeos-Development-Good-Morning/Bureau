@@ -57,3 +57,6 @@ int ui_cv_round(float pct);
 float ui_disk_pct(const ui_stats_t *s);
 // "Last seen just now" / "... 4 min ago" / "... 2 h ago" for `age_s` seconds.
 void ui_cv_last_seen(int age_s, char *buf, int n);
+
+// "All apps": "CPU 23 %", rounded like the meters; "" while the load is unknown.
+void ui_cv_line(const ui_model_t *m, char *buf, int n);

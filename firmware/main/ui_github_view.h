@@ -75,3 +75,8 @@ void ui_github_tile(const ui_gh_repo_t *r, int since_s, ui_github_tile_t *t);
 enum { UI_GH_FW_UNKNOWN, UI_GH_FW_CURRENT, UI_GH_FW_UPDATE };
 // The board's version (`board`, "" unknown) against the newest release ("v0.4.12" or "0.4.12").
 int ui_github_firmware(const char *latest, const char *board);
+
+// "All apps": "CI failing", "2 PRs for you" ("2+" as the strip says when a repository could not
+// be read), "CI passing" (every repository), or from an older companion "3 open PRs"; "" when
+// there is nothing to say. True when it is "CI failing".
+bool ui_github_line(const ui_github_t *g, char *buf, int n);

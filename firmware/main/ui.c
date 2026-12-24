@@ -23,7 +23,7 @@
 #include "net.h"
 #include "ota_consent.h"
 #include "pair.h"
-#include "pending_save.h"
+#include "saver.h"
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
@@ -88,59 +88,11 @@ void ui_settings_set_theme(int theme)
 
 static void accent_retarget(bool animate);
 
-// A run of toggles is one write: the save waits until SETTINGS_SAVE_DELAY_MS after the last
-// change (NVS is small and wears; settings_save skips what did not change), and is tried again
-// if it fails (pending_save.h). A power cut in that window loses only those last taps.
-#define SETTINGS_SAVE_DELAY_MS 2000
-static lv_timer_t *s_save_timer;
-static pending_save_t s_save = PENDING_SAVE_INIT(SETTINGS_SAVE_DELAY_MS, true);
+// A run of toggles is one write, made by the saver from a copy taken here (settings.h).
+void ui_settings_save_soon(void) { settings_save_soon(&g_ui.set); }
 
-static void save_timer_cb(lv_timer_t *t);
-static void arm_settings_save(void)
-{
-    int32_t due = pending_save_due_ms(&s_save, lv_tick_get());
-    if (!s_save_timer && due >= 0) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
-    if (!s_save_timer) return;
-    if (due < 0) {
-        lv_timer_pause(s_save_timer);
-        return;
-    }
-    lv_timer_set_period(s_save_timer, (uint32_t)due);
-    lv_timer_reset(s_save_timer);
-    lv_timer_resume(s_save_timer);
-}
-
-static bool settings_flush(void)
-{
-    bool ok = true;
-    if (pending_save_begin(&s_save)) {
-        ok = settings_save(&g_ui.set);
-        pending_save_done(&s_save, lv_tick_get(), ok);
-    }
-    arm_settings_save();
-    return ok;
-}
-
-static void save_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    settings_flush();
-}
-
-void ui_settings_save_soon(void)
-{
-    pending_save_edited(&s_save, lv_tick_get());
-    arm_settings_save();
-}
-
-const char *ui_save_all(void)
-{
-    bool settings = settings_flush();
-    bool list = shop_store_flush();
-    net_flush();
-    pair_flush();
-    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
-}
+// Every Pending save, through the one saver (saver.h).
+const char *ui_save_all(void) { return saver_flush_all(); }
 
 void ui_settings_changed(void)
 {
@@ -410,25 +362,6 @@ static void ask_allow_cb(lv_event_t *e)
     if (oc_dialog_click(&s_ask_dlg, s_screen.asleep)) ask_answer(true);
 }
 
-static void ask_press_cb(lv_event_t *e)
-{
-    switch (lv_event_get_code(e)) {
-    case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_screen.asleep); break;
-    case LV_EVENT_RELEASED: {
-        if (s_ask_allow && !ui_release_inside(s_ask_allow)) {
-            oc_dialog_cancel_press(&s_ask_dlg);
-            break;
-        }
-        oc_dialog_release(&s_ask_dlg);
-        break;
-    }
-    case LV_EVENT_PRESS_LOST:
-    case LV_EVENT_SCROLL_BEGIN:
-    case LV_EVENT_DEFOCUSED:
-    case LV_EVENT_DELETE: oc_dialog_cancel_press(&s_ask_dlg); break;
-    default: break;
-    }
-}
 static void ask_deny_cb(lv_event_t *e) { (void)e; ask_answer(false); }
 
 static void ask_tick(lv_timer_t *t)
@@ -503,8 +436,7 @@ static void ask_build(void)
     lv_obj_set_width(deny, 200);
     s_ask_allow = ui_button(row, s_ask_github ? "Install" : "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
     lv_obj_set_width(s_ask_allow, 200);
-    lv_obj_remove_flag(s_ask_allow, LV_OBJ_FLAG_PRESS_LOCK);
-    lv_obj_add_event_cb(s_ask_allow, ask_press_cb, LV_EVENT_ALL, NULL);
+    ui_press_guard(s_ask_allow, &s_ask_dlg.press, OC_ARM_MS);  // the touch that raised or woke it is no answer
 }
 
 void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb)

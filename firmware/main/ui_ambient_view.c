@@ -16,7 +16,7 @@ void ui_ambient_date(const ui_ambient_in_t *in, const struct tm *tm, const char 
                      char *line2, int n2)
 {
     line2[0] = 0;
-    if (tm->tm_year < 120) {
+    if (!ui_clock_of(tm).set) {
         snprintf(line1, n1, "%s", "Setting the clock...");
         return;
     }
@@ -135,14 +135,6 @@ static int agenda_soon(const ui_ambient_in_t *in, const ui_countdown_t *out[UI_A
     return n;
 }
 
-static int shop_left(const ui_ambient_in_t *in)
-{
-    if (!in->shopping) return 0;
-    int left = 0;
-    for (int i = 0; i < in->shop_count; i++) left += !in->shop_item(i)->done;
-    return left;
-}
-
 void ui_ambient_card(const ui_ambient_in_t *in, int i, ui_ambient_card_t *c)
 {
     const ui_model_t *m = in->m;
@@ -226,7 +218,7 @@ void ui_ambient_card(const ui_ambient_in_t *in, int i, ui_ambient_card_t *c)
         return;
     }
     default: {
-        int left = shop_left(in);
+        int left = in->shopping ? in->shop_left : 0;
         if (!left) return;
         snprintf(c->cap, sizeof(c->cap), "%s", "SHOPPING");
         // A peek at the list: the first things on it.

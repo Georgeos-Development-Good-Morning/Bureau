@@ -147,7 +147,7 @@ void oc_dialog_open(oc_dialog_t *d, uint32_t now)
 void oc_dialog_close(oc_dialog_t *d)
 {
     d->shown = false;
-    oc_dialog_cancel_press(d);
+    ui_press_cancel(&d->press);
 }
 
 void oc_dialog_woke(oc_dialog_t *d, uint32_t now)
@@ -158,22 +158,6 @@ void oc_dialog_woke(oc_dialog_t *d, uint32_t now)
 bool oc_dialog_allow_counts(const oc_dialog_t *d, uint32_t now, bool screen_asleep)
 {
     return d->shown && ui_press_counts(&d->press, now, OC_ARM_MS, screen_asleep);
-}
-
-void oc_dialog_press(oc_dialog_t *d, uint32_t now, bool screen_asleep)
-{
-    if (d->shown) ui_press_down(&d->press, now, OC_ARM_MS, screen_asleep);
-    else ui_press_cancel(&d->press);
-}
-
-void oc_dialog_release(oc_dialog_t *d)
-{
-    ui_press_up(&d->press);
-}
-
-void oc_dialog_cancel_press(oc_dialog_t *d)
-{
-    ui_press_cancel(&d->press);
 }
 
 bool oc_dialog_click(oc_dialog_t *d, bool screen_asleep)

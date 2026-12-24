@@ -157,12 +157,38 @@ static void test_metro(void)
     CHECK(ui_transit_alert(&m) == -1);
 }
 
+// "All apps": a disruption, or "Normal service" only when every line the page lists says so.
+static void test_line(void)
+{
+    char b[32];
+    reset();
+    CHECK(!ui_transit_line(&m, b, sizeof(b)) && strcmp(b, "") == 0);
+    static const char *const IDS[] = {"1", "2", "4", "5"};
+    m.transit.n_lines = 3;
+    for (int i = 0; i < 3; i++) {
+        snprintf(m.transit.lines[i].id, 4, "%s", IDS[i]);
+        m.transit.lines[i].status = UI_LINE_NORMAL;
+    }
+    CHECK(!ui_transit_line(&m, b, sizeof(b)) && strcmp(b, "") == 0);  // the Blue line wasn't reported
+    m.transit.n_lines = 4;
+    snprintf(m.transit.lines[3].id, 4, "%s", IDS[3]);
+    m.transit.lines[3].status = UI_LINE_UNKNOWN;
+    CHECK(!ui_transit_line(&m, b, sizeof(b)) && strcmp(b, "") == 0);
+    m.transit.lines[3].status = UI_LINE_NORMAL;
+    CHECK(!ui_transit_line(&m, b, sizeof(b)) && strcmp(b, "Normal service") == 0);
+    m.transit.lines[1].status = UI_LINE_ALERT;
+    CHECK(ui_transit_line(&m, b, sizeof(b)) && strcmp(b, "Disruption") == 0);
+    m.set.on[SET_TRANSIT_METRO] = false;  // the metro switched off: nothing to say about it
+    CHECK(!ui_transit_line(&m, b, sizeof(b)) && strcmp(b, "") == 0);
+}
+
 int main(void)
 {
     test_next();
     test_bus_words();
     test_stale();
     test_metro();
+    test_line();
     printf("test_transit_view: %d checks passed\n", checks);
     return 0;
 }

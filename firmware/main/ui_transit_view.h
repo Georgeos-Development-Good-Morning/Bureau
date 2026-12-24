@@ -59,3 +59,7 @@ void ui_transit_metro(const ui_transit_t *t, int i, ui_transit_metro_t *v);
 int ui_transit_alert(const ui_model_t *m);
 // "Orange line disrupted" for that index.
 void ui_transit_alert_text(const ui_model_t *m, int line, char *buf, int n);
+
+// "All apps": "Disruption" (an alert), "Normal service" when every line of UI_METRO_ID says so
+// (a line not reported is not normal), else "". True when it is a disruption.
+bool ui_transit_line(const ui_model_t *m, char *buf, int n);

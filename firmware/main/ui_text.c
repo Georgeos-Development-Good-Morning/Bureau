@@ -76,18 +76,25 @@ int ui_date_wday(const struct tm *today, int month, int day)
     return tm.tm_wday;
 }
 
+void ui_time_text(char *buf, int n, int hour, int min, bool h24, const char **ampm)
+{
+    if (h24) {
+        snprintf(buf, n, "%02d:%02d", hour, min);
+        if (ampm) *ampm = NULL;
+    } else {
+        int h = hour % 12;
+        snprintf(buf, n, "%d:%02d", h ? h : 12, min);
+        if (ampm) *ampm = hour < 12 ? "AM" : "PM";
+    }
+}
+
 bool ui_clock_format(char *buf, int n, const struct tm *tm, bool h24)
 {
-    if (tm->tm_year < 120) {  // the clock is not set yet (no SNTP)
+    if (!ui_clock_of(tm).set) {  // no SNTP yet
         snprintf(buf, n, "--:--");
         return false;
     }
-    if (h24) {
-        snprintf(buf, n, "%02d:%02d", tm->tm_hour, tm->tm_min);
-    } else {
-        int h = tm->tm_hour % 12;
-        snprintf(buf, n, "%d:%02d", h ? h : 12, tm->tm_min);
-    }
+    ui_time_text(buf, n, tm->tm_hour, tm->tm_min, h24, NULL);
     return true;
 }
 
@@ -154,7 +161,7 @@ bool ui_night_now(void)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    if (tm.tm_year < 120) return false;  // clock not set yet
+    if (!ui_clock_of(&tm).set) return false;
     return ui_night_hour(tm.tm_hour);
 }
 
@@ -162,7 +169,7 @@ time_t ui_night_next_change(time_t now)
 {
     struct tm tm;
     localtime_r(&now, &tm);
-    if (tm.tm_year < 120) return 0;
+    if (!ui_clock_of(&tm).set) return 0;
     bool night = ui_night_hour(tm.tm_hour);
     for (int i = 1; i <= 24; i++) {
         struct tm t = tm;
@@ -183,7 +190,7 @@ bool ui_morning_now(void)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    return tm.tm_year >= 120 && ui_morning_hour(tm.tm_hour);
+    return ui_clock_of(&tm).set && ui_morning_hour(tm.tm_hour);
 }
 
 const char *ui_greeting(const struct tm *tm)
@@ -218,7 +225,7 @@ static long days_from_civil(int y, int m, int d)
 ui_clock_t ui_clock_of(const struct tm *tm)
 {
     ui_clock_t c = {0};
-    if (!tm || tm->tm_year < 120) return c;
+    if (!tm || tm->tm_year < 120) return c;  // the one rule: before 2020 the clock is not set (no SNTP yet)
     c.set = true;
     c.ymd = (tm->tm_year + 1900) * 10000 + (tm->tm_mon + 1) * 100 + tm->tm_mday;
     c.minutes = tm->tm_hour * 60 + tm->tm_min;
@@ -236,7 +243,7 @@ ui_clock_t ui_clock_now(void)
 
 int ui_countdown_days(const ui_countdown_t *e, const struct tm *now)
 {
-    if (!now || now->tm_year < 120 || e->year < 2000 || e->month < 1 || e->month > 12 || e->day < 1 || e->day > 31)
+    if (!ui_clock_of(now).set || e->year < 2000 || e->month < 1 || e->month > 12 || e->day < 1 || e->day > 31)
         return e->days;
     long d = days_from_civil(e->year, e->month, e->day) - days_from_civil(now->tm_year + 1900, now->tm_mon + 1, now->tm_mday);
     return d < 0 || d > 100000 ? -1 : (int)d;
@@ -256,4 +263,10 @@ void ui_countdown_words(int days, char *buf, int n)
     else if (days == 0) snprintf(buf, n, "%s", "Today");
     else if (days == 1) snprintf(buf, n, "%s", "Tomorrow");
     else snprintf(buf, n, "In %d days", days);
+}
+
+void ui_to_buy_text(int left, char *buf, int n)
+{
+    if (left > 0) snprintf(buf, n, "%d to buy", left);
+    else snprintf(buf, n, "Nothing to buy");
 }

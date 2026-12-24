@@ -1,4 +1,4 @@
-// Just enough FreeRTOS for a host test to run one task itself (test_shop_store.c): one tick is
+// Just enough FreeRTOS for a host test to run one task itself (rtos_test.h): one tick is
 // one millisecond of the test's clock.
 #pragma once
 #include <stdint.h>

@@ -104,7 +104,7 @@ static ui_ambient_in_t inputs(void)
         .agenda = ui_tab_available(UI_TAB_AGENDA), .transit = ui_tab_available(UI_TAB_TRANSIT),
         .shopping = ui_tab_available(UI_TAB_SHOPPING), .transit_age_s = ui_transit_age_s(&g_ui, ui_model_now()),
         .next = ui_countdown_next(), .art = g_art.thumb.data != NULL,
-        .shop_count = shopping_count(), .shop_item = shopping_item,
+        .shop_count = shopping_count(), .shop_left = shopping_left(), .shop_item = shopping_item,
     };
     return in;
 }
@@ -134,7 +134,7 @@ static void date_refresh(const struct tm *tm)
 {
     char focus[40] = "", line1[96], line2[96];
     // A focus session counts down where the greeting goes (short beside the dial: a big font).
-    if (tm->tm_year >= 120) ui_focus_text(focus, sizeof(focus), A.analog);
+    if (ui_clock_of(tm).set) ui_focus_text(focus, sizeof(focus), A.analog);
     ui_ambient_in_t in = inputs();
     ui_ambient_date(&in, tm, focus, line1, sizeof(line1), line2, sizeof(line2));
     set_text(A.date, line1);
@@ -146,7 +146,7 @@ static void clock_refresh(void)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    bool set = tm.tm_year >= 120;
+    bool set = ui_clock_of(&tm).set;
     int minute = set ? tm.tm_hour * 60 + tm.tm_min : -1;
     if (A.analog) {
         int hour_deg, min_deg, sec_deg;

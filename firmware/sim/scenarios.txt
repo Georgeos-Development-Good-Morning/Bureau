@@ -100,9 +100,9 @@
 #   BUREAU_BATTERY=57[,charging]   BUREAU_MIC=1200 (peak, default 900)   BUREAU_SD=0 (no card)
 #   BUREAU_RTC=off|+3        the clock chip doesn't answer / runs 3 s ahead
 #   BUREAU_WAV=out.wav       each sound played is also written there
-#   BUREAU_WIFI=off  BUREAU_WIFI_SCAN=none|wait  BUREAU_WIFI_JOIN=ok|bad|notfound|fail
+#   BUREAU_WIFI=off|noip  BUREAU_WIFI_SCAN=none|wait  BUREAU_WIFI_JOIN=ok|bad|notfound|fail
 #   BUREAU_WIFI_BYTES=1  the network in use has a name that isn't UTF-8
-#   BUREAU_WIFI_SAVED=0  BUREAU_RSSI=-58  BUREAU_PAIR=code|expired|locked|done|need
+#   BUREAU_WIFI_SAVED=0  BUREAU_RSSI=-58 (0: unknown)  BUREAU_PAIR=code|expired|locked|done|need
 #   BUREAU_PAIRED=0  BUREAU_FP=none      sim_net.c: Wi-Fi, pairing and the board's identity
 #
 # ---- a finger ----------------------------------------------------------------------------------
@@ -134,6 +134,8 @@ home-used-unknown-mac                mac      home                 BUREAU_STATS=
 home-idle                            idle     home
 home-busy                            busy     home
 home-stale                           stale    home
+home-stale-wifi-fair                 stale    home                 BUREAU_RSSI=-72
+home-stale-wifi-weak                 stale    home                 BUREAU_RSSI=-80
 home-extreme                         extreme  home
 home-notemp                          notemp   home
 home-paused                          paused   home
@@ -308,6 +310,8 @@ perf-unknown                         unknown  perf
 perf-used-unknown-mac                mac      perf                 BUREAU_STATS=used-unknown
 selftest-all                         all      selftest
 selftest-offline                     offline  selftest
+selftest-wifi-unknown                all      selftest             BUREAU_RSSI=0
+selftest-wifi-no-address             all      selftest             BUREAU_WIFI=noip
 selftest-bare                        bare     selftest
 selftest-mac                         mac      selftest
 selftest-idle                        idle     selftest
@@ -355,6 +359,9 @@ setup-shop-azerty                    all      shopping             BUREAU_OFF=33
 setup-shop-qwerty                    all      shopping             BUREAU_SEQ=tap:745:31
 setup-pair                           all      pair
 setup-settings-wifi                  all      settings-wifi
+setup-settings-wifi-fair             all      settings-wifi        BUREAU_RSSI=-72
+setup-settings-wifi-weak             all      settings-wifi        BUREAU_RSSI=-80
+setup-settings-wifi-unknown          all      settings-wifi        BUREAU_RSSI=0
 setup-settings-wifi-bytes            all      settings-wifi        BUREAU_WIFI_BYTES=1
 setup-settings-pc                    all      settings-pc
 setup-settings-wifi-off              all      settings-wifi        BUREAU_WIFI=off BUREAU_WIFI_SAVED=0

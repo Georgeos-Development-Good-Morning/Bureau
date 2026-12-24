@@ -18,15 +18,12 @@ static void reset_text(char *buf, int n, int until, time_t now, bool h24)
     time_t at = now + until;
     struct tm tm;
     localtime_r(&at, &tm);
-    if (until > 24 * 3600 && tm.tm_year >= 120) {
-        char wd[4];
+    if (until > 24 * 3600 && ui_clock_of(&tm).set) {
+        char wd[4], t[16];
+        const char *ampm;
         snprintf(wd, sizeof(wd), "%s", ui_weekday(tm.tm_wday));  // "Wed"
-        if (h24) {
-            snprintf(buf, n, "Resets %s %02d:%02d", wd, tm.tm_hour, tm.tm_min);
-        } else {
-            int h = tm.tm_hour % 12;
-            snprintf(buf, n, "Resets %s %d:%02d %s", wd, h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
-        }
+        ui_time_text(t, sizeof(t), tm.tm_hour, tm.tm_min, h24, &ampm);
+        snprintf(buf, n, "Resets %s %s%s%s", wd, t, ampm ? " " : "", ampm ? ampm : "");
         return;
     }
     char d[24];
@@ -41,15 +38,12 @@ static bool clock_time_text(char *buf, int n, int until, time_t now, bool h24)
     struct tm tm, today;
     localtime_r(&at, &tm);
     localtime_r(&now, &today);
-    if (tm.tm_year < 120) return false;
-    char wd[16] = "";
+    if (!ui_clock_of(&tm).set) return false;
+    char wd[16] = "", t[16];
+    const char *ampm;
     if (tm.tm_yday != today.tm_yday || tm.tm_year != today.tm_year) snprintf(wd, sizeof(wd), "%.3s ", ui_weekday(tm.tm_wday));
-    if (h24) {
-        snprintf(buf, n, "%s~%02d:%02d", wd, tm.tm_hour, tm.tm_min);
-    } else {
-        int h = tm.tm_hour % 12;
-        snprintf(buf, n, "%s~%d:%02d %s", wd, h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
-    }
+    ui_time_text(t, sizeof(t), tm.tm_hour, tm.tm_min, h24, &ampm);
+    snprintf(buf, n, "%s~%s%s%s", wd, t, ampm ? " " : "", ampm ? ampm : "");
     return true;
 }
 
@@ -181,7 +175,7 @@ void ui_claude_tokens_view(const ui_claude_t *c, int view, time_t now, ui_claude
         struct tm tm;
         time_t at = now - (time_t)(UI_CLAUDE_DAYS - 1 - i) * 86400;
         localtime_r(&at, &tm);
-        if (tm.tm_year >= 120) snprintf(v->day[i], sizeof(v->day[i]), "%c", ui_weekday(tm.tm_wday)[0]);
+        if (ui_clock_of(&tm).set) snprintf(v->day[i], sizeof(v->day[i]), "%c", ui_weekday(tm.tm_wday)[0]);
         else if (last) snprintf(v->day[i], sizeof(v->day[i]), "%s", "now");
         else snprintf(v->day[i], sizeof(v->day[i]), "%dd", UI_CLAUDE_DAYS - 1 - i);
         v->day_tone[i] = last ? UI_CLAUDE_TONE_TEXT : UI_CLAUDE_TONE_TEXT3;
@@ -192,6 +186,21 @@ void ui_claude_tokens_view(const ui_claude_t *c, int view, time_t now, ui_claude
 }
 
 // ---- sessions ------------------------------------------------------------------------------
+// The tool asked for and how long it has been: "Bash · for 12 s", "4 min ago" (done); "" when
+// nothing is known. The row and Home's tile both say it this way.
+static void detail_text(const ui_claude_session_t *s, int st, int age, char *buf, int n)
+{
+    char d[24], when[48];
+    when[0] = 0;
+    if (age >= 0) {
+        ui_duration_text(d, sizeof(d), age, true);
+        if (st == UI_CLAUDE_DONE) snprintf(when, sizeof(when), "%s ago", d);
+        else snprintf(when, sizeof(when), "for %s", d);
+    }
+    if (st == UI_CLAUDE_PERMISSION && s->detail[0]) snprintf(buf, n, when[0] ? "%s · %s" : "%s%s", s->detail, when);
+    else snprintf(buf, n, "%s", when);
+}
+
 void ui_claude_row_view(const ui_claude_session_t *s, int age, bool online, bool show_pending,
                         ui_claude_row_view_t *v)
 {
@@ -209,17 +218,9 @@ void ui_claude_row_view(const ui_claude_session_t *s, int age, bool online, bool
     // Working: three dots; anything else: one.
     v->dots = st == UI_CLAUDE_WORKING ? 3 : 1;
 
-    // The detail line: the tool asked for, how long it has been, and which agent (last: it is
-    // the first thing a long line gives up).
-    char d[24], when[48], buf[80];
-    when[0] = 0;
-    if (age >= 0) {
-        ui_duration_text(d, sizeof(d), age, true);
-        if (st == UI_CLAUDE_DONE) snprintf(when, sizeof(when), "%s ago", d);
-        else snprintf(when, sizeof(when), "for %s", d);
-    }
-    if (st == UI_CLAUDE_PERMISSION && s->detail[0]) snprintf(buf, sizeof(buf), when[0] ? "%s · %s" : "%s%s", s->detail, when);
-    else snprintf(buf, sizeof(buf), "%s", when);
+    // The detail line, and which agent (last: it is the first thing a long line gives up).
+    char buf[80];
+    detail_text(s, st, age, buf, sizeof(buf));
     if (s->agent[0]) snprintf(v->detail, sizeof(v->detail), buf[0] ? "%s · %s" : "%s%s", buf, s->agent);
     else snprintf(v->detail, sizeof(v->detail), "%s", buf);
     v->detail_tone = v->blocked ? UI_CLAUDE_TONE_WARN : UI_CLAUDE_TONE_TEXT2;
@@ -253,4 +254,30 @@ void ui_claude_show_toast(bool ok, const char *project, const char *reason, char
 {
     if (ok) snprintf(buf, n, project[0] ? "Started · %s" : "Started%s", project);
     else snprintf(buf, n, reason[0] ? "Failed · %s" : "Failed%s", ui_reason_text(reason));
+}
+
+void ui_claude_tile_view(const ui_claude_session_t *s, int age, ui_claude_tile_view_t *v)
+{
+    memset(v, 0, sizeof(*v));
+    int st = s->state >= 0 && s->state < UI_CLAUDE_STATE_COUNT ? s->state : UI_CLAUDE_WORKING;
+    v->blocked = ui_claude_blocked(st);
+    v->caption = s->agent[0] ? s->agent : "Agent";
+    v->state = st == UI_CLAUDE_QUESTION ? "Question" : v->blocked ? "Approve?" : "Your turn";
+    v->project = s->project[0] ? s->project : NULL;
+    detail_text(s, st, age, v->detail, sizeof(v->detail));  // the agent is the caption
+}
+
+void ui_claude_line(const ui_claude_t *c, int tile, char *buf, int n)
+{
+    buf[0] = 0;
+    bool shown = tile >= 0 && tile < c->n_sessions;
+    if (shown && ui_claude_blocked(c->sessions[tile].state)) {
+        snprintf(buf, n, "Needs you");
+        return;
+    }
+    // A finished turn does not hide the sessions still working.
+    int working = 0;
+    for (int i = 0; i < c->n_sessions; i++) working += c->sessions[i].state == UI_CLAUDE_WORKING;
+    if (working) snprintf(buf, n, "%d working", working);
+    else if (shown) snprintf(buf, n, "Your turn");
 }

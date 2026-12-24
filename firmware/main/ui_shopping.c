@@ -174,8 +174,7 @@ static void row_set(row_t *r, const shop_item_t *it, lv_obj_t *pile, int index)
 // ---- refresh --------------------------------------------------------------------------------
 static void refresh(void)
 {
-    int total = shopping_count(), left = 0;
-    for (int i = 0; i < total; i++) left += !shopping_item(i)->done;
+    int total = shopping_count(), left = shopping_left();
     int ticked = total - left;
 
     // The two piles, in list order. Title rows sit at index 0 of each pile.

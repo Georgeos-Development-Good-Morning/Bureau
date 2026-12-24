@@ -19,6 +19,7 @@
 #include "board_caps.h"
 #include "net.h"
 #include "ui_internal.h"
+#include "ui_wifi_view.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
@@ -71,21 +72,21 @@ static lv_obj_t *button_row(lv_obj_t *card, const char *name, const char *btn, l
     return b;
 }
 
-// "14:03:22" in the clock format chosen in Settings.
+// "14:03:22" in the clock format chosen in Settings (no AM/PM: the seconds are what is checked).
 static void hms(char *buf, int n, time_t t)
 {
     struct tm tm;
     localtime_r(&t, &tm);
-    int h = tm.tm_hour;
-    if (!g_ui.set.on[SET_CLOCK_24H]) h = h % 12 ? h % 12 : 12;
-    snprintf(buf, n, g_ui.set.on[SET_CLOCK_24H] ? "%02d:%02d:%02d" : "%d:%02d:%02d", h, tm.tm_min, tm.tm_sec);
+    char hm[16];
+    ui_time_text(hm, sizeof(hm), tm.tm_hour, tm.tm_min, g_ui.set.on[SET_CLOCK_24H], NULL);
+    snprintf(buf, n, "%s:%02d", hm, tm.tm_sec);
 }
 
 static bool system_time_set(time_t now)
 {
     struct tm tm;
     localtime_r(&now, &tm);
-    return tm.tm_year >= 120;
+    return ui_clock_of(&tm).set;
 }
 
 // ---- refresh ----------------------------------------------------------------------------------
@@ -94,10 +95,12 @@ static void slow_refresh(void)
     if (!s_root) return;
     char buf[64];
     if (s_wifi) {
-        const char *ip = net_ip();
-        if (net_connected() && ip && ip[0]) {
-            snprintf(buf, sizeof(buf), "%d dBm · %s", net_rssi(), ip);
-            ui_value_text(s_wifi, buf, TK.text2);
+        char ssid[NET_SSID_LEN];
+        net_ssid(ssid, sizeof(ssid));
+        ui_wifi_view_t w;
+        ui_wifi_view(net_connected(), ssid, net_rssi(), net_ip(), &w);
+        if (w.on && w.has_ip) {  // joined but no address yet: not connected, as the test reads it
+            ui_value_text(s_wifi, w.numbers, TK.text2);
         } else {
             ui_value_text(s_wifi, "Not connected", TK.warn);
         }

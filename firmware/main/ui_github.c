@@ -71,7 +71,7 @@ static void grid_draw(lv_event_t *e)
     time_t week0 = now - (time_t)tm.tm_wday * 86400;  // this week's Sunday
     int last_mon = -1, last_x = -1000;
     // Before the clock is set the date is 1970: no month names rather than wrong ones.
-    for (int w = 0; tm.tm_year >= 120 && w < gh->n_weeks; w++) {
+    for (int w = 0; ui_clock_of(&tm).set && w < gh->n_weeks; w++) {
         time_t t = week0 - (time_t)(gh->n_weeks - 1 - w) * 7 * 86400;
         struct tm wt;
         localtime_r(&t, &wt);

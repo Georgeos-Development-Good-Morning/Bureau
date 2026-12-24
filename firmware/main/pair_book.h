@@ -15,7 +15,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "pending_save.h"
 
 #define PAIR_CODE_LEN       6
 #define PAIR_VALID_MS       120000  // a code is good for 2 minutes
@@ -25,7 +24,6 @@
 #define PAIR_TOKEN_HEX      (2 * PAIR_TOKEN_BYTES)
 #define PAIR_MAX_COMPANIONS 4
 #define PAIR_NAME_LEN       32      // bytes, including the final 0
-#define PAIR_RETRY_MS       2000    // a removal the flash refused is first written again after this
 
 // ---- the code on the screen ------------------------------------------------------------
 typedef enum {
@@ -84,7 +82,6 @@ typedef struct {
     bool just_paired;
     char paired_name[PAIR_NAME_LEN];
     pair_save_fn save;
-    pending_save_t retry;               // when a revocation the flash refused is written again
 } pair_book_t;
 
 typedef struct {
@@ -122,10 +119,9 @@ int pair_book_names(const pair_book_t *b, char names[][PAIR_NAME_LEN], int max);
 // False if absent or the save failed (denied all the same).
 bool pair_book_forget(pair_book_t *b, const char *name);
 bool pair_book_forget_all(pair_book_t *b);
-// Call after any change and when the time it last gave is up: saves a removal the flash refused
-// once that is due. ms until the next try, -1 when every removal is saved.
-int32_t pair_book_retry(pair_book_t *b, uint32_t now_ms);
-// Before a restart: saves such a removal now. False when it still can't be.
+// A removal the flash refused is still to be saved (a restart would let that computer back in).
+bool pair_book_unsaved(const pair_book_t *b);
+// Saves such a removal now (the saver's write, pair.c). True when none is left to save.
 bool pair_book_flush(pair_book_t *b);
 // No paired computer can sign in.
 bool pair_book_empty(const pair_book_t *b);

@@ -353,6 +353,58 @@ static void test_header(void)
     CHECK_STR(t, "Failed");
 }
 
+// Home's agents tile: the row's detail without the agent (the caption names it), and its words.
+static void test_tile(void)
+{
+    ui_claude_tile_view_t t;
+    ui_claude_row_view_t r;
+    ui_claude_session_t s = session(UI_CLAUDE_PERMISSION, "Bash", "omp", 12);
+    ui_claude_tile_view(&s, 12, &t);
+    ui_claude_row_view(&s, 12, true, false, &r);
+    CHECK(t.blocked);
+    CHECK_STR(t.caption, "omp");
+    CHECK_STR(t.state, "Approve?");
+    CHECK_STR(t.project, "bureau");
+    CHECK_STR(t.detail, "Bash \xC2\xB7 for 12 s");
+    CHECK_STR(r.detail, "Bash \xC2\xB7 for 12 s \xC2\xB7 omp");  // the same words, and the agent
+    s = session(UI_CLAUDE_QUESTION, "", "", -1);
+    s.project[0] = 0;
+    ui_claude_tile_view(&s, -1, &t);
+    CHECK(t.blocked && t.project == NULL);
+    CHECK_STR(t.caption, "Agent");
+    CHECK_STR(t.state, "Question");
+    CHECK_STR(t.detail, "");
+    s = session(UI_CLAUDE_INPUT, "Bash", "", 300);
+    ui_claude_tile_view(&s, 300, &t);
+    ui_claude_row_view(&s, 300, true, false, &r);
+    CHECK(!t.blocked);
+    CHECK_STR(t.state, "Your turn");
+    CHECK_STR(t.detail, "for 5 min");
+    CHECK_STR(t.detail, r.detail);
+
+    // "All apps": the tile's "Needs you", then who is working, then the tile's "Your turn".
+    ui_claude_t c;
+    memset(&c, 0, sizeof(c));
+    char b[32];
+    ui_claude_line(&c, -1, b, sizeof(b));
+    CHECK_STR(b, "");
+    c.n_sessions = 3;
+    c.sessions[0] = session(UI_CLAUDE_WORKING, "", "", 1);
+    c.sessions[1] = session(UI_CLAUDE_WORKING, "", "", 1);
+    c.sessions[2] = session(UI_CLAUDE_INPUT, "", "", 1);
+    ui_claude_line(&c, -1, b, sizeof(b));
+    CHECK_STR(b, "2 working");
+    ui_claude_line(&c, 2, b, sizeof(b));
+    CHECK_STR(b, "2 working");  // one finished turn, two working: the working ones
+    c.sessions[0].state = c.sessions[1].state = UI_CLAUDE_INPUT;
+    ui_claude_line(&c, 2, b, sizeof(b));
+    CHECK_STR(b, "Your turn");  // none working: Home's tile's words
+    c.sessions[0].state = UI_CLAUDE_WORKING;
+    c.sessions[2].state = UI_CLAUDE_PERMISSION;
+    ui_claude_line(&c, 2, b, sizeof(b));
+    CHECK_STR(b, "Needs you");
+}
+
 int main(void)
 {
     setenv("TZ", "UTC0", 1);
@@ -363,6 +415,7 @@ int main(void)
     test_tokens();
     test_rows();
     test_header();
+    test_tile();
     printf("test_claude_view: %d checks passed\n", checks);
     return 0;
 }

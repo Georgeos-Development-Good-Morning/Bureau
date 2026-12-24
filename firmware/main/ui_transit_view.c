@@ -84,3 +84,20 @@ void ui_transit_alert_text(const ui_model_t *m, int line, char *buf, int n)
     if (k < UI_TRANSIT_LINES) snprintf(buf, n, "%s line disrupted", UI_METRO_NAME[k]);
     else snprintf(buf, n, "Metro disrupted");
 }
+
+bool ui_transit_line(const ui_model_t *m, char *buf, int n)
+{
+    buf[0] = 0;
+    if (ui_transit_alert(m) >= 0) {
+        snprintf(buf, n, "Disruption");
+        return true;
+    }
+    if (!m->set.on[SET_TRANSIT_METRO]) return false;
+    for (int i = 0; i < UI_TRANSIT_LINES; i++) {
+        ui_transit_metro_t v;
+        ui_transit_metro(&m->transit, i, &v);
+        if (v.status != UI_LINE_NORMAL) return false;
+    }
+    snprintf(buf, n, "Normal service");
+    return false;
+}

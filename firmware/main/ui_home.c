@@ -20,6 +20,9 @@
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_wifi_view.h"
+#include "ui_claude_view.h"
+#include "ui_agenda_view.h"
 #include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
@@ -174,7 +177,7 @@ static void clock_refresh(void)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    if (tm.tm_year < 120) {  // the clock is not set yet (no SNTP)
+    if (!ui_clock_of(&tm).set) {  // no SNTP yet
         set_text(s_time, "--:--");
         ui_text_color(s_time, TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.text3);
         set_text(s_greet, "Setting the clock...");
@@ -184,15 +187,10 @@ static void clock_refresh(void)
     }
     ui_text_color(s_time, s_tile[T_CLOCK].pal.fg);
     char buf[48];
-    if (g_ui.set.on[SET_CLOCK_24H]) {
-        snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        ui_show(s_ampm, false);
-    } else {
-        int h = tm.tm_hour % 12;
-        snprintf(buf, sizeof(buf), "%d:%02d", h ? h : 12, tm.tm_min);
-        set_text(s_ampm, tm.tm_hour < 12 ? "AM" : "PM");
-        ui_show(s_ampm, true);
-    }
+    const char *ampm;
+    ui_time_text(buf, sizeof(buf), tm.tm_hour, tm.tm_min, g_ui.set.on[SET_CLOCK_24H], &ampm);
+    if (ampm) set_text(s_ampm, ampm);
+    ui_show(s_ampm, ampm != NULL);
     set_text(s_time, buf);
     // A wide clock tile (bare boards) centres the block instead of leaving the right half empty.
     int x0 = 0;
@@ -408,19 +406,16 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 
-// Below this the board's own Wi-Fi is the likely reason the computer keeps dropping
-// (large messages stall; seen at -72 dBm). Same line as the companion's smaller album art.
-#define WEAK_RSSI_DBM -67
-
+// The board's own weak Wi-Fi is the likely reason the computer keeps dropping (ui_wifi_view.h).
 static void connect_hint(void)
 {
     if (!g_ui.ever_online) return;
-    int rssi = net_rssi();  // 0: not connected
-    if (rssi != 0 && rssi < WEAK_RSSI_DBM) {
-        char buf[112];
-        snprintf(buf, sizeof(buf), "Weak Wi-Fi here (%d dBm): the connection may drop. "
-                                   "Move the board closer to the router.", rssi);
-        set_text(s_cn_hint, buf);
+    char ssid[NET_SSID_LEN];
+    net_ssid(ssid, sizeof(ssid));
+    ui_wifi_view_t w;
+    ui_wifi_view(net_connected(), ssid, net_rssi(), NULL, &w);
+    if (w.weak) {
+        set_text(s_cn_hint, w.warning);
     } else {
         set_text(s_cn_hint, "Its stats, music and lights come back when the Bureau app reconnects.");
     }
@@ -597,31 +592,21 @@ static void claude_refresh(void)
         return;
     }
     ui_pal_t p = s_tile[T_CLAUDE].pal;
-    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    bool perm = ui_claude_blocked(s->state);
+    ui_claude_tile_view_t v;
+    ui_claude_tile_view(&g_ui.claude.sessions[i], ui_claude_age(g_ui.claude.sessions[i].age_s), &v);
+    bool perm = v.blocked;
     // Aurora's tile is the identity colour already: the words stay white, the dot says it.
     uint32_t c = TK.fill_tiles ? p.fg : perm ? TK.warn : TK.id[UI_ID_CLAUDE];
-    set_text(s_cl_caption, s->agent[0] ? s->agent : "Agent");  // which AI tool is waiting
-    set_text(s_cl_state, s->state == UI_CLAUDE_QUESTION ? "Question"
-                         : perm                         ? "Approve?"
-                                                        : "Your turn");
+    set_text(s_cl_caption, v.caption);
+    set_text(s_cl_state, v.state);
     ui_text_color(s_cl_state, c);
     ui_bg(s_cl_dot, TK.fill_tiles ? (perm ? TK.warn : p.fg) : c);
     if (TK.fill_tiles) {
         lv_obj_set_style_border_width(s_cl_dot, perm ? 2 : 0, 0);
         lv_obj_set_style_border_color(s_cl_dot, UI_HEX(p.fg), 0);
     }
-    if (s->project[0]) ui_value_text(s_cl_project, s->project, p.fg);
-    else ui_value_text(s_cl_project, NULL, p.fg);
-    char d[24], buf[64];
-    int age = ui_claude_age(s->age_s);
-    d[0] = 0;
-    if (age >= 0) ui_duration_text(d, sizeof(d), age, true);
-    if (perm && s->detail[0] && d[0]) snprintf(buf, sizeof(buf), "%s · %s", s->detail, d);
-    else if (perm && s->detail[0]) snprintf(buf, sizeof(buf), "%s", s->detail);
-    else if (d[0]) snprintf(buf, sizeof(buf), "for %s", d);
-    else buf[0] = 0;
-    set_text(s_cl_detail, buf);
+    ui_value_text(s_cl_project, v.project, p.fg);
+    set_text(s_cl_detail, v.detail);
     ui_pulse(s_cl_dot, perm && s_shown && !ui_dnd_active(), UI_DUR_PULSE);
 }
 
@@ -640,73 +625,45 @@ static void agenda_refresh(void)
     ui_pal_t p = s_tile[T_AGENDA].pal;
     int w = content_w(T_AGENDA);
     const ui_sites_t sites = ui_summary_sites(&g_ui);
-    const int down = sites.down, first_down = sites.first_down, up = sites.up, failed = sites.failed;
-    char buf[64];
-    if (g_ui.n_countdowns > 0) {
-        const ui_countdown_t *e = ui_countdown_next();
-        int days = ui_countdown_left(e);
-        set_text(s_ag_title, e->title);
-        if (days == 0) {
-            // Today: the word is the hero, in the largest size that fits.
-            set_text(s_ag_caption, "Up next");
-            ui_text_color(s_ag_caption, p.hi);
-            ui_show(s_ag_num.value, true);
-            const char *word = "Today";
-            static const lv_font_t *fonts[3];
-            fonts[0] = FT.hero;
-            fonts[1] = FT.metric;
-            fonts[2] = FT.title;
-            const lv_font_t *f = ui_fit_font(word, fonts, 3, w + 4);
-            lv_obj_set_style_text_font(s_ag_num.value, f, 0);
-            ui_metric_pos(&s_ag_num, f == FT.hero ? -2 : 0, f == FT.hero ? 16 : f == FT.metric ? 26 : 32);
-            ui_metric_set(&s_ag_num, word, NULL);
-            ui_metric_color(&s_ag_num, TK.fill_tiles ? p.fg : TK.hot);
-            lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
-            lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
-            lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-        } else {
-            set_text(s_ag_caption, "Up next");
-            ui_text_color(s_ag_caption, p.hi);
-            ui_show(s_ag_num.value, true);
-            lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
-            ui_metric_pos(&s_ag_num, -2, 16);
-            if (days < 0) {  // unknown: a dash, no unit
-                ui_metric_set(&s_ag_num, NULL, NULL);
-                if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
-            } else {
-                snprintf(buf, sizeof(buf), "%d", days);
-                ui_metric_set(&s_ag_num, buf, days == 1 ? "day" : "days");
-                ui_metric_color(&s_ag_num, days <= 3 && !TK.fill_tiles ? TK.id[UI_ID_AGENDA] : p.fg);
-            }
-            lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
-            lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
-            lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-        }
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    ui_agenda_tile_t v;
+    ui_agenda_tile(&g_ui, g_ui.n_countdowns > 0 ? ui_countdown_next() : NULL, &tm, &sites, &v);
+    // The view's tones on this tile: a filled tile keeps its own text colour.
+    uint32_t c = v.num_tone == UI_AG_TONE_HOT      ? (TK.fill_tiles ? p.fg : TK.hot)
+                 : v.num_tone == UI_AG_TONE_AGENDA ? (TK.fill_tiles ? p.fg : TK.id[UI_ID_AGENDA])
+                                                   : p.fg;
+    set_text(s_ag_caption, v.caption);
+    ui_text_color(s_ag_caption, p.hi);
+    ui_show(s_ag_num.value, true);
+    if (v.today) {
+        // Today: the word is the hero, in the largest size that fits.
+        const char *word = "Today";
+        static const lv_font_t *fonts[3];
+        fonts[0] = FT.hero;
+        fonts[1] = FT.metric;
+        fonts[2] = FT.title;
+        const lv_font_t *f = ui_fit_font(word, fonts, 3, w + 4);
+        lv_obj_set_style_text_font(s_ag_num.value, f, 0);
+        ui_metric_pos(&s_ag_num, f == FT.hero ? -2 : 0, f == FT.hero ? 16 : f == FT.metric ? 26 : 32);
+        ui_metric_set(&s_ag_num, word, NULL);
+        ui_metric_color(&s_ag_num, c);
     } else {
-        // Only websites: how many answer.
-        set_text(s_ag_caption, "Websites");
-        ui_text_color(s_ag_caption, p.hi);
-        ui_show(s_ag_num.value, true);
         lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
         ui_metric_pos(&s_ag_num, -2, 16);
-        if (!down && !up) {  // no check worked: nobody knows, which is not "0 up"
+        if (!v.known) {  // unknown: a dash, no unit
             ui_metric_set(&s_ag_num, NULL, NULL);
             if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
         } else {
-            snprintf(buf, sizeof(buf), "%d", down ? down : up);
-            ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
-            ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+            ui_metric_set(&s_ag_num, v.num, v.unit);
+            ui_metric_color(&s_ag_num, c);
         }
-        // A failed check is not "down" and not "answering" either.
-        char sub[48];
-        if (down) snprintf(sub, sizeof(sub), "%s", g_ui.sites[first_down].name);
-        else if (failed) snprintf(sub, sizeof(sub), "%d not checked", failed);
-        else snprintf(sub, sizeof(sub), "%s", "All answering");
-        set_text(s_ag_title, sub);
-        lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
-        lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
-        lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
     }
+    set_text(s_ag_title, v.title);
+    lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
+    lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
+    lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
 }
 
 // ---- transit --------------------------------------------------------------------------------
@@ -922,10 +879,10 @@ static void shopping_place(void)
 
 static void shopping_refresh(void)
 {
-    int total = shopping_count(), left = 0;
-    for (int i = 0; i < total; i++) left += !shopping_item(i)->done;
-    char buf[48];
-    if (left) snprintf(buf, sizeof(buf), "%s · %d %s", "Shopping", left, "left");
+    int total = shopping_count(), left = shopping_left();
+    char buf[48], words[24];
+    ui_to_buy_text(left, words, sizeof(words));
+    if (left) snprintf(buf, sizeof(buf), "%s · %s", "Shopping", words);
     else snprintf(buf, sizeof(buf), "%s", "Shopping");
     set_text(s_sh_caption, buf);
     int rows = s_sh_cols * s_sh_per_col;
