@@ -999,6 +999,10 @@ END:VCALENDAR\r
     fn log_of(url: &str, failure: WebError) -> String {
         let (c, web, _) = source(&[url], vec![]);
         web.always(Err(failure));
+        // With one subscriber alive, tracing lets the first thread to reach a log line decide for the
+        // whole process whether anyone listens: another test, without a subscriber, would silence it
+        // here. With two it asks them all.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let logged = Logged::default();
         let sink = logged.clone();
         let subscriber = tracing_subscriber::fmt()
