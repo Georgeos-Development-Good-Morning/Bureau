@@ -317,8 +317,20 @@ impl BoardLink {
     /// This changes nothing on the board. The board checks the token first, so `Busy` still
     /// means the token is good (`bureau probe`, and the looks after an update).
     pub async fn look(&self, who: &Who, within: Duration) -> Result<Welcome, LinkError> {
+        self.look_then(who, within, || {}).await
+    }
+
+    /// `look`, calling `connected` once TLS and the WebSocket are up, before the sign-in: a
+    /// sign-in that then fails still tells that much (`bureau probe`).
+    pub async fn look_then(
+        &self,
+        who: &Who,
+        within: Duration,
+        connected: impl FnOnce(),
+    ) -> Result<Welcome, LinkError> {
         let attempt = async {
             let (mut ws, creds) = self.connect().await?;
+            connected();
             let said = Self::hello_once(&mut ws, &creds, who).await;
             if !matches!(&said, Err(LinkError::Closed | LinkError::Broken(_))) {
                 // Closing politely, but never waiting long for the board to answer.
@@ -801,6 +813,29 @@ mod tests {
         let got = link.look(&who(), Duration::from_millis(800)).await;
         assert!(matches!(got, Err(LinkError::Lost(_))), "{got:?}");
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// `look_then` says TLS and the WebSocket were up even when the sign-in then fails; not
+    /// when the connection itself fails.
+    #[tokio::test]
+    async fn a_look_says_it_connected_before_the_sign_in() {
+        let s = answering(None).await;
+        let link = BoardLink::with_credentials("127.0.0.1", s.port, creds());
+        let mut up = false;
+        let got = link
+            .look_then(&who(), Duration::from_secs(10), || up = true)
+            .await;
+        assert!(got.is_err() && up, "{got:?}");
+        let other = BoardLink::with_credentials("127.0.0.1", s.port, {
+            let mut c = creds();
+            c.pin = fixture_cert("other");
+            c
+        });
+        let mut up = false;
+        let got = other
+            .look_then(&who(), Duration::from_secs(10), || up = true)
+            .await;
+        assert!(matches!(got, Err(LinkError::Certificate)) && !up, "{got:?}");
     }
 
     #[tokio::test]

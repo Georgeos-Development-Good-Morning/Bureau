@@ -518,15 +518,14 @@ async fn probe(board: &BoardLink) -> std::process::ExitCode {
     );
     // yield, so a running companion keeps the board (the answer is then `busy`, which still
     // proves the token: the board checks it first).
-    match board.look(&who(), PROBE_WITHIN).await {
+    let up = || println!("TLS and WebSocket up: {}", board.url());
+    match board.look_then(&who(), PROBE_WITHIN, up).await {
         Ok(w) => println!(
-            "TLS and WebSocket up: {}\nsigned in: board firmware {}",
-            board.url(),
+            "signed in: board firmware {}",
             w.firmware.as_deref().unwrap_or("?")
         ),
         Err(LinkError::Busy { by, .. }) => println!(
-            "TLS and WebSocket up: {}\ntoken accepted; the board is in use by {}",
-            board.url(),
+            "token accepted; the board is in use by {}",
             if by.is_empty() {
                 "another companion"
             } else {

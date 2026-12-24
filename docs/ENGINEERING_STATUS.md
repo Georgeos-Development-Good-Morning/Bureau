@@ -30,7 +30,11 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   and logged as a warning, and a light still not put back keeps its borrow for the next flash,
   which so puts back its own colour, not orange. Bluetooth flash taps wait at most
   `FLASH_EXCHANGE` (3 s) for the radio, so a board tap isn't starved. Lyrics report a failed
-  lookup only while the track playing still waits for its lyrics, logged at info again.
+  lookup only while the track playing still waits for its lyrics, logged at info again. Smaller:
+  `review` refuses lists longer than any layout before building from them; a Save while a
+  group's rename is still being reviewed saves the name typed; a review error keeps what was
+  drawn (with nothing drawn, a Try again); `bureau probe` says TLS and WebSocket are up before
+  the sign-in again (`BoardLink::look_then`), so a failed `hello` still tells that much.
 - **One retry cycle for web sources** (`web::Tries`, with `web::Failure`): try when due, settle
   what came of it with no lock held across the request. Transit, STM, the calendars, GitHub (its
   rate limit is a hold the cycle keeps, past any success), lyrics and Govee's scene lists all use
