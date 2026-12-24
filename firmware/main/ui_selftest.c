@@ -99,7 +99,7 @@ static void slow_refresh(void)
         net_ssid(ssid, sizeof(ssid));
         ui_wifi_view_t w;
         ui_wifi_view(net_connected(), ssid, net_rssi(), net_ip(), &w);
-        if (w.on) {
+        if (w.on && w.has_ip) {  // joined but no address yet: not connected, as the test reads it
             ui_value_text(s_wifi, w.numbers, TK.text2);
         } else {
             ui_value_text(s_wifi, "Not connected", TK.warn);

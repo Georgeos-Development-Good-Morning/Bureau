@@ -100,7 +100,7 @@
 #   BUREAU_BATTERY=57[,charging]   BUREAU_MIC=1200 (peak, default 900)   BUREAU_SD=0 (no card)
 #   BUREAU_RTC=off|+3        the clock chip doesn't answer / runs 3 s ahead
 #   BUREAU_WAV=out.wav       each sound played is also written there
-#   BUREAU_WIFI=off  BUREAU_WIFI_SCAN=none|wait  BUREAU_WIFI_JOIN=ok|bad|notfound|fail
+#   BUREAU_WIFI=off|noip  BUREAU_WIFI_SCAN=none|wait  BUREAU_WIFI_JOIN=ok|bad|notfound|fail
 #   BUREAU_WIFI_BYTES=1  the network in use has a name that isn't UTF-8
 #   BUREAU_WIFI_SAVED=0  BUREAU_RSSI=-58 (0: unknown)  BUREAU_PAIR=code|expired|locked|done|need
 #   BUREAU_PAIRED=0  BUREAU_FP=none      sim_net.c: Wi-Fi, pairing and the board's identity
@@ -311,6 +311,7 @@ perf-used-unknown-mac                mac      perf                 BUREAU_STATS=
 selftest-all                         all      selftest
 selftest-offline                     offline  selftest
 selftest-wifi-unknown                all      selftest             BUREAU_RSSI=0
+selftest-wifi-no-address             all      selftest             BUREAU_WIFI=noip
 selftest-bare                        bare     selftest
 selftest-mac                         mac      selftest
 selftest-idle                        idle     selftest

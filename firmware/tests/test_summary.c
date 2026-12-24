@@ -122,7 +122,8 @@ static void test_agents_tile(void)
     CHECK(ui_summary_agents_tile() == 0);
 }
 
-// Home's agents tile and the Agents line on "All apps" say the same thing about the same session.
+// Home's agents tile and the Agents line on "All apps" say the same thing about the same session,
+// but for a finished turn while others work: the line then counts the working ones.
 static void test_tile_and_line_agree(void)
 {
     static const int STATES[] = {UI_CLAUDE_WORKING, UI_CLAUDE_PERMISSION, UI_CLAUDE_INPUT, UI_CLAUDE_DONE,
@@ -145,7 +146,10 @@ static void test_tile_and_line_agree(void)
                 }
                 ui_claude_tile_view_t t;
                 ui_claude_tile_view(&g_ui.claude.sessions[i], ui_claude_age(g_ui.claude.sessions[i].age_s), &t);
-                CHECK(strcmp(b, t.blocked ? "Needs you" : "Your turn") == 0);
+                int working = (STATES[a] == UI_CLAUDE_WORKING) + (STATES[k] == UI_CLAUDE_WORKING);
+                char want[16];
+                snprintf(want, sizeof(want), "%d working", working);  // a finished turn hides no work
+                CHECK(strcmp(b, t.blocked ? "Needs you" : working ? want : "Your turn") == 0);
             }
 }
 

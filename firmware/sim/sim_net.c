@@ -25,7 +25,8 @@ static const char *env(const char *k, const char *def)
 static bool on(void) { return strcmp(env("BUREAU_WIFI", "on"), "off") != 0; }
 
 bool net_connected(void) { return on(); }
-const char *net_ip(void) { return on() ? "192.168.1.42" : ""; }
+// BUREAU_WIFI=noip: joined, no address yet.
+const char *net_ip(void) { return on() && strcmp(env("BUREAU_WIFI", "on"), "noip") != 0 ? "192.168.1.42" : ""; }
 // BUREAU_WIFI_BYTES=1: the network in use has a name that isn't UTF-8 (a Latin-1 "é", a newline),
 // as an access point may send it.
 static const char *here(void) { return atoi(env("BUREAU_WIFI_BYTES", "0")) ? "Caf\xE9 du coin\n5 \xFF" : "Maison Tremblay"; }

@@ -382,7 +382,7 @@ static void test_tile(void)
     CHECK_STR(t.detail, "for 5 min");
     CHECK_STR(t.detail, r.detail);
 
-    // "All apps": the tile's words while there is one; otherwise who is working.
+    // "All apps": the tile's "Needs you", then who is working, then the tile's "Your turn".
     ui_claude_t c;
     memset(&c, 0, sizeof(c));
     char b[32];
@@ -395,7 +395,11 @@ static void test_tile(void)
     ui_claude_line(&c, -1, b, sizeof(b));
     CHECK_STR(b, "2 working");
     ui_claude_line(&c, 2, b, sizeof(b));
-    CHECK_STR(b, "Your turn");  // Home's tile says so: so does "All apps", others working or not
+    CHECK_STR(b, "2 working");  // one finished turn, two working: the working ones
+    c.sessions[0].state = c.sessions[1].state = UI_CLAUDE_INPUT;
+    ui_claude_line(&c, 2, b, sizeof(b));
+    CHECK_STR(b, "Your turn");  // none working: Home's tile's words
+    c.sessions[0].state = UI_CLAUDE_WORKING;
     c.sessions[2].state = UI_CLAUDE_PERMISSION;
     ui_claude_line(&c, 2, b, sizeof(b));
     CHECK_STR(b, "Needs you");

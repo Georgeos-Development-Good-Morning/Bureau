@@ -270,11 +270,14 @@ void ui_claude_tile_view(const ui_claude_session_t *s, int age, ui_claude_tile_v
 void ui_claude_line(const ui_claude_t *c, int tile, char *buf, int n)
 {
     buf[0] = 0;
-    if (tile >= 0 && tile < c->n_sessions) {
-        snprintf(buf, n, "%s", ui_claude_blocked(c->sessions[tile].state) ? "Needs you" : "Your turn");
+    bool shown = tile >= 0 && tile < c->n_sessions;
+    if (shown && ui_claude_blocked(c->sessions[tile].state)) {
+        snprintf(buf, n, "Needs you");
         return;
     }
+    // A finished turn does not hide the sessions still working.
     int working = 0;
     for (int i = 0; i < c->n_sessions; i++) working += c->sessions[i].state == UI_CLAUDE_WORKING;
     if (working) snprintf(buf, n, "%d working", working);
+    else if (shown) snprintf(buf, n, "Your turn");
 }

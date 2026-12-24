@@ -135,6 +135,6 @@ typedef struct {
     char detail[80];      // the row's detail line without the agent: "Bash · for 12 s"
 } ui_claude_tile_view_t;
 void ui_claude_tile_view(const ui_claude_session_t *s, int age, ui_claude_tile_view_t *v);
-// "All apps": what Home's tile says when there is one (`tile`: ui_summary_agents_tile(), -1 none):
-// "Needs you" for a prompt or a question, "Your turn"; without a tile "2 working", or "".
+// "All apps", as before: "Needs you" when Home's tile (`tile`: ui_summary_agents_tile(), -1 none)
+// shows a prompt or a question, else "2 working" while any work, else the tile's "Your turn", or "".
 void ui_claude_line(const ui_claude_t *c, int tile, char *buf, int n);

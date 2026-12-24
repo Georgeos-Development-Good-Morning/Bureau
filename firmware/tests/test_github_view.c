@@ -235,6 +235,13 @@ static void test_line(void)
     ui_github_line(&g, b, sizeof(b));
     CHECK(strcmp(b, "2+ PRs for you") == 0);
     CHECK(strcmp(sum(UI_GH_SUM_PRS).value, "2+") == 0);  // what the page's strip says
+    g.repos[0].prs_need_you = 1234;
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "1,235+ PRs for you") == 0);
+    g.repos[0].prs_need_you = 100000;  // the largest form: its "+" already says "at least"
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "99,999+ PRs for you") == 0);
+    g.repos[0].prs_need_you = 1;
     g.repos[0].prs_need_you = g.repos[1].prs_need_you = 0;
     ui_github_line(&g, b, sizeof(b));
     CHECK(strcmp(b, "") == 0);  // one still running: not "passing"
