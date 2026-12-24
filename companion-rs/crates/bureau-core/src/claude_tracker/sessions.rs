@@ -395,7 +395,10 @@ impl Tracker {
     /// in that state. Not here: a session whose terminal is in front (you are looking at it), a
     /// state sent again or restored after a restart (isn't new), one replayed from the spool
     /// after the companion was down (a question answered long ago).
-    pub fn take_alerts(&mut self, now: f64) -> Vec<(String, State)> {
+    pub(super) fn take_alerts(&mut self, now: f64) -> Vec<(String, State)> {
+        if self.alerts.is_empty() {
+            return Vec::new(); // asks no window which is in front
+        }
         let fg = if self.focus.available() {
             self.focus.foreground_pid()
         } else {

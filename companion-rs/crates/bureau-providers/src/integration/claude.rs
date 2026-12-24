@@ -3,15 +3,15 @@
 //! actions), which raises a session's terminal window.
 //!
 //! The tracker (its sessions are kept across sessions of the board) and the handler's allowance
-//! outlive a session. The flash belongs here: it is what the Claude feed does with its alerts,
-//! through the lights it is given.
+//! outlive a session. The flash belongs here: it is what the upkeep does with each poll's alerts,
+//! through the lights it is given, whether or not a board is signed in.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bureau_core::actions::{ActionError, ActionKind};
 use bureau_core::claude::is_session_id;
-use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed, POLL_EVERY};
+use bureau_core::claude_tracker::{Claude, ClaudeConfig, ClaudeFeed, POLL_EVERY};
 use bureau_core::config::Config;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 use bureau_core::text::printable;
@@ -92,15 +92,9 @@ impl ClaudeIntegration {
 
 impl Integration for ClaudeIntegration {
     fn feeds(&self) -> Vec<(FeedSpec, Refresher)> {
-        let (claude, flash) = (self.claude.clone(), self.flash.clone());
+        let claude = self.claude.clone();
         vec![(
-            spec(move || {
-                let sink: Option<AlertSink> = flash.clone().map(|f| {
-                    Arc::new(move |alerts: &[(String, _)], usage: bool| f.alert(alerts, usage))
-                        as AlertSink
-                });
-                Box::new(ClaudeFeed::new(claude.clone(), sink))
-            }),
+            spec(move || Box::new(ClaudeFeed::new(claude.clone()))),
             Refresher::new(),
         )]
     }
@@ -109,12 +103,18 @@ impl Integration for ClaudeIntegration {
         Some(self.handler.clone())
     }
 
-    /// The spool is read for the companion's whole life: the feed only reports.
+    /// The spool is read for the companion's whole life, and the lights flash for what it
+    /// says, board or no board: the feed only reports.
     fn upkeep(&self) -> Option<Upkeep> {
-        let claude = self.claude.clone();
+        let (claude, flash) = (self.claude.clone(), self.flash.clone());
         Some(Upkeep {
             every: POLL_EVERY,
-            work: Arc::new(move || claude.poll()),
+            work: Arc::new(move || {
+                let alerts = claude.poll();
+                if let Some(flash) = &flash {
+                    flash.alert(&alerts);
+                }
+            }),
         })
     }
 }
@@ -209,6 +209,90 @@ mod tests {
             std::fs::read_dir(&spool).unwrap().next().is_none(),
             "consumed once"
         );
+    }
+
+    /// Knows every light's colour; remembers the colours it was told to show.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<(u8, u8, u8)>>);
+    impl crate::lights::LightKind for Recorder {
+        fn kind(&self) -> &'static str {
+            "govee"
+        }
+        fn describe(
+            &self,
+            _c: &bureau_core::lights::LightConfig,
+            _now: std::time::Instant,
+        ) -> crate::light_reading::Description {
+            crate::light_reading::Description::default()
+        }
+        fn tap(
+            &self,
+            _c: &bureau_core::lights::LightConfig,
+            _r: &bureau_core::lights::Request,
+        ) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn colour_state(
+            &self,
+            _c: &bureau_core::lights::LightConfig,
+            _now: std::time::Instant,
+        ) -> Option<crate::lights::Restore> {
+            Some(crate::lights::Restore {
+                on: true,
+                hue: crate::govee::Hue::Color(9, 9, 9),
+            })
+        }
+        fn show(&self, _c: &bureau_core::lights::LightConfig, hue: crate::govee::Hue) {
+            if let crate::govee::Hue::Color(r, g, b) = hue {
+                self.0.lock().unwrap().push((r, g, b));
+            }
+        }
+    }
+
+    /// No board, no feed: a permission request in the spool flashes the lights, once.
+    #[test]
+    fn the_upkeep_flashes_the_lights_with_no_board_signed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = dir.path().join("claude-spool");
+        let mut cfg = ClaudeConfig::new(spool.clone());
+        cfg.flash_lights = vec!["desk".into()];
+        let kind = Arc::new(Recorder::default());
+        let desk = bureau_core::lights::LightConfig {
+            id: "desk".into(),
+            name: "Desk".into(),
+            kind: "govee".into(),
+            ip: "10.0.0.5".into(),
+            ..Default::default()
+        };
+        let lights = Arc::new(Lights::new(vec![desk], vec![kind.clone()]));
+        let flash = FlashLights::new(Some(lights), cfg.flash_lights.clone(), 90)
+            .unwrap()
+            .without_hold();
+        let claude = Arc::new(Claude::new(
+            cfg,
+            Arc::new(bureau_core::claude_tracker::NoFocus),
+        ));
+        claude.start();
+        let it = ClaudeIntegration::of(claude, Some(flash.clone()));
+        let hook = serde_json::json!({
+            "session_id": "1e98f4c7", "cwd": "/work/app",
+            "hook_event_name": "PermissionRequest", "tool_name": "Bash"
+        });
+        let ev = bureau_core::claude::hook_event(&hook, bureau_core::claude::now_seconds(), None)
+            .unwrap();
+        bureau_core::claude::write_event(&ev, &spool).unwrap();
+        let upkeep = it.upkeep().unwrap();
+        (upkeep.work)();
+        flash.settle();
+        assert_eq!(
+            kind.0.lock().unwrap()[0],
+            crate::lights::ALERT_RGB,
+            "orange, though nobody is signed in"
+        );
+        let seen = kind.0.lock().unwrap().len();
+        (upkeep.work)();
+        flash.settle();
+        assert_eq!(kind.0.lock().unwrap().len(), seen, "once only");
     }
 
     #[test]

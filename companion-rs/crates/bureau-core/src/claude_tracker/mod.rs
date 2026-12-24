@@ -20,8 +20,9 @@
 //! ignored, and every file is deleted once read.
 //!
 //! The spool is read (`Tracker::poll`) for the companion's whole life, by the Runtime, signed in
-//! or not, so what happened while the board was away is known when it is back; the feed only
-//! reports (`Tracker::report`). The sessions are also kept in `claude-state.json` (the Python
+//! or not, so what happened while the board was away is known when it is back; each poll hands
+//! back its `Alerts` (what the lights flash for, board or no board), and the feed only reports
+//! (`Tracker::report`). The sessions are also kept in `claude-state.json` (the Python
 //! companion's file, in its format) so a restart doesn't forget a session that is waiting.
 //!
 //! Unlike Python this keeps at most `MAX_TRACKED` sessions (a flood of made-up session ids from
@@ -93,6 +94,20 @@ pub use sessions::State;
 pub use usage::{Forecast, forecast};
 
 use sessions::Session;
+
+/// What one `poll` found worth a flash, each once: the sessions that started needing you
+/// (`(session, state)`) and whether the current session's usage reached `usage_alert_pct`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Alerts {
+    pub sessions: Vec<(String, State)>,
+    pub usage: bool,
+}
+
+impl Alerts {
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && !self.usage
+    }
+}
 
 /// Which terminal window a session is in: for "Show on PC" and for noticing that you are
 /// already looking at it. The real one is Windows only; elsewhere nothing is available.
@@ -393,9 +408,10 @@ impl Tracker {
     }
 
     /// Blocking (local files). Reads what happened since the last call: the spool, T3 Code's
-    /// logs, the token totals; lets the sessions that have ended go; keeps the state file. Called
-    /// by the Runtime every `POLL_EVERY` for the companion's whole life, whoever is signed in.
-    pub fn poll(&mut self, now: f64) {
+    /// logs, the token totals; lets the sessions that have ended go; keeps the state file; and
+    /// hands back the alerts that came of it, each once. Called by the Runtime every `POLL_EVERY`
+    /// for the companion's whole life, whoever is signed in.
+    pub fn poll(&mut self, now: f64) -> Alerts {
         if !self.started
             && let Err(e) = self.start()
         {
@@ -413,6 +429,10 @@ impl Tracker {
             self.saved_sig = Some(sig);
             self.save_state(); // something changed: a restart picks up from here
         }
+        Alerts {
+            sessions: self.take_alerts(now),
+            usage: self.take_usage_alert(now),
+        }
     }
 
     /// The payload to send now, or None when nothing changed and the last one went out less than
@@ -428,7 +448,8 @@ impl Tracker {
         Some(data)
     }
 
-    /// `poll`, then `report` (what a test, or a caller with no one else polling, wants).
+    /// `poll`, then `report` (what a test, or a caller with no one else polling, wants); the
+    /// alerts are dropped.
     pub fn update(&mut self, now: f64) -> Option<Payload> {
         self.poll(now);
         self.report(now)
@@ -573,9 +594,10 @@ impl Claude {
         self.tracker.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Reads what happened since the last call (`Tracker::poll`), at the time it is.
-    pub fn poll(&self) {
-        self.lock().poll(crate::claude::now_seconds());
+    /// Reads what happened since the last call (`Tracker::poll`), at the time it is, and hands
+    /// back its alerts.
+    pub fn poll(&self) -> Alerts {
+        self.lock().poll(crate::claude::now_seconds())
     }
 
     /// Makes the spool folder now, so the hooks write from the first moment.
@@ -611,19 +633,15 @@ impl Claude {
     }
 }
 
-/// Hands each round's alerts on: `(session, state)` pairs and whether the usage line was reached.
-pub type AlertSink = Arc<dyn Fn(&[(String, State)], bool) + Send + Sync>;
-
 /// Agent sessions and usage. Every second; the tracker returns nothing when there is nothing new.
-/// It reads nothing itself: `Claude::poll` (the Runtime's upkeep) does. Each round also hands its alerts on.
+/// It reads nothing itself: `Claude::poll` (the Runtime's upkeep) does, and the alerts go with it.
 pub struct ClaudeFeed {
     claude: Arc<Claude>,
-    alert: Option<AlertSink>,
 }
 
 impl ClaudeFeed {
-    pub fn new(claude: Arc<Claude>, alert: Option<AlertSink>) -> Self {
-        Self { claude, alert }
+    pub fn new(claude: Arc<Claude>) -> Self {
+        Self { claude }
     }
 }
 
@@ -653,19 +671,6 @@ impl Feed for ClaudeFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(self.claude.lock().report(crate::claude::now_seconds()))
-    }
-
-    fn after(&mut self) -> Vec<crate::feed::Outgoing> {
-        let (alerts, usage) = {
-            let mut t = self.claude.lock();
-            let now = crate::claude::now_seconds();
-            (t.take_alerts(now), t.take_usage_alert(now))
-        };
-        if let Some(sink) = &self.alert {
-            let alerts: Vec<(String, State)> = alerts;
-            sink(&alerts, usage);
-        }
-        Vec::new()
     }
 }
 
@@ -743,14 +748,19 @@ mod tests {
             T0,
             json!({"tool_name": "Bash"}),
         );
-        let first = t.update(T0 + 1.0).unwrap();
+        assert_eq!(
+            t.poll(T0 + 1.0).sessions.len(),
+            1,
+            "the lights are told once"
+        );
+        let first = t.report(T0 + 1.0).unwrap();
         assert_eq!(first["sessions"][0]["state"], "permission");
-        assert_eq!(t.take_alerts(T0 + 1.0).len(), 1, "the board is told once");
-        assert!(t.update(T0 + 2.0).is_none());
+        assert!(t.poll(T0 + 2.0).is_empty());
+        assert!(t.report(T0 + 2.0).is_none());
         t.resend();
-        let again = t.update(T0 + 3.0).unwrap();
+        assert!(t.poll(T0 + 3.0).is_empty(), "no second alert");
+        let again = t.report(T0 + 3.0).unwrap();
         assert_eq!(again["sessions"][0]["state"], "permission");
-        assert!(t.take_alerts(T0 + 3.0).is_empty(), "no second alert");
     }
 
     /// The companion was away from the board for 40 minutes (nobody signed in to read the spool
@@ -775,7 +785,7 @@ mod tests {
             T0 + 60.0,
             json!({"tool_name": "AskUserQuestion"}),
         );
-        t.poll(T0 + gap);
+        let alerts = t.poll(T0 + gap);
         let data = t.report(T0 + gap).unwrap();
         let rows = data["sessions"].as_array().unwrap();
         assert_eq!(
@@ -785,10 +795,7 @@ mod tests {
         );
         assert_eq!(rows[0]["id"], "bbbbbbb2");
         assert_eq!(rows[0]["state"], "question");
-        assert!(
-            t.take_alerts(T0 + gap).is_empty(),
-            "an old wait is not a flash"
-        );
+        assert!(alerts.is_empty(), "an old wait is not a flash");
     }
 
     /// The feed's `report` reads nothing: someone else (`poll`, the Runtime's) does.
@@ -993,20 +1000,14 @@ mod tests {
         );
     }
 
-    type Seen = Vec<(Vec<(String, State)>, bool)>;
-
+    /// The upkeep's poll hands the alerts back, whether or not a feed runs; the feed only reports.
     #[test]
-    fn the_feed_sends_the_payload_and_hands_alerts_on() {
+    fn the_poll_hands_back_alerts_and_the_feed_sends_the_payload() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path());
         cfg.flash_lights = vec!["desk".into()];
         let claude = Arc::new(Claude::new(cfg, Arc::new(NoFocus)));
-        let seen: Arc<Mutex<Seen>> = Arc::default();
-        let sink: AlertSink = {
-            let seen = seen.clone();
-            Arc::new(move |a, u| seen.lock().unwrap().push((a.to_vec(), u)))
-        };
-        let mut feed = ClaudeFeed::new(claude.clone(), Some(sink));
+        let mut feed = ClaudeFeed::new(claude.clone());
         assert_eq!(feed.name(), "claude");
         assert_eq!(feed.capabilities(), ["claude"]);
         assert!(feed.policy().always);
@@ -1019,14 +1020,12 @@ mod tests {
             now,
             json!({"tool_name": "Bash"}),
         );
-        claude.poll(); // the Runtime's upkeep; the feed only reports
+        let alerts = claude.poll(); // the Runtime's upkeep
+        assert_eq!(alerts.sessions, [(SID.to_string(), State::Permission)]);
+        assert!(!alerts.usage);
+        assert!(claude.poll().is_empty(), "once");
         let data = feed.read().unwrap().unwrap();
         assert_eq!(data["sessions"][0]["state"], "permission");
-        feed.after();
-        assert_eq!(
-            seen.lock().unwrap()[0].0,
-            [(SID.to_string(), State::Permission)]
-        );
         assert!(feed.read().unwrap().is_none(), "nothing new");
         feed.begin(&Welcome {
             firmware: None,
