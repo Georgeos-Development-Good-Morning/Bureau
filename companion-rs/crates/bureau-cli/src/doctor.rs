@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use bureau_core::command;
 use bureau_core::config::Config;
 use bureau_core::keyring::CredentialStore;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
@@ -211,8 +212,9 @@ fn claude_hook_lines(settings: &Path) -> Vec<String> {
                 String::new()
             } else {
                 format!(
-                    " (missing: {}; run `bureau claude-setup`)",
-                    missing.join(", ")
+                    " (missing: {}; run `{}`)",
+                    missing.join(", "),
+                    command::run("claude-setup")
                 )
             }
         ),

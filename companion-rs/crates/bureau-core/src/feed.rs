@@ -10,6 +10,7 @@ use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::per_key::PerKey;
 use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
 use crate::telemetry::{FeedsGuard, Telemetry};
@@ -166,15 +167,11 @@ impl Refresher {
 /// (`taking_turns`), so reconnecting never starts a second read beside a hung one (each would
 /// hold another blocking thread).
 #[derive(Clone, Default)]
-pub struct Turns(Arc<Mutex<HashMap<&'static str, Arc<Semaphore>>>>);
+pub struct Turns(Arc<PerKey<&'static str, Semaphore>>);
 
 impl Turns {
     fn of(&self, name: &'static str) -> Arc<Semaphore> {
-        let mut turns = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        turns
-            .entry(name)
-            .or_insert_with(|| Arc::new(Semaphore::new(1)))
-            .clone()
+        self.0.of(name, || Semaphore::new(1))
     }
 }
 

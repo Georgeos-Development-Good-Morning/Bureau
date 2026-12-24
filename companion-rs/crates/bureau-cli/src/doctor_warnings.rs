@@ -13,6 +13,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use bureau_core::board_info;
+use bureau_core::command;
 use bureau_core::config::Config;
 use bureau_core::text::printable;
 use bureau_providers::sysinfo::{Interface, Process};
@@ -98,9 +99,10 @@ pub fn two_companions(
     let ids: Vec<String> = others.iter().map(u32::to_string).collect();
     Some(format!(
         "Companion   warning: {} Bureau programs are running (process ids {}) and companion.lock is held: \
-         two companions on one board keep replacing each other. Quit one (the tray icon's Quit, or end `bureau run`).",
+         two companions on one board keep replacing each other. Quit one (the tray icon's Quit, or end `{}`).",
         others.len(),
-        ids.join(", ")
+        ids.join(", "),
+        command::run("run")
     ))
 }
 
@@ -179,14 +181,17 @@ pub fn warnings(
 pub fn board_lines(dir: &Path, now: f64) -> (Vec<String>, Option<Map<String, Value>>) {
     let Some(diag) = board_info::read(&board_info::diag_path(dir)) else {
         return (
-            vec![
-                "Board       no report yet (the companion saves one each minute while connected; see `bureau board-info`)"
-                    .into(),
-            ],
+            vec![format!(
+                "Board       no report yet (the companion saves one each minute while connected; see `{}`)",
+                command::run("board-info")
+            )],
             None,
         );
     };
-    let mut lines = vec!["Board       last report (`bureau board-info` for details):".to_string()];
+    let mut lines = vec![format!(
+        "Board       last report (`{}` for details):",
+        command::run("board-info")
+    )];
     lines.extend(
         board_info::describe(&diag, now)
             .into_iter()

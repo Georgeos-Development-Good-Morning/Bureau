@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use bureau_core::atomic;
 use bureau_core::claude::{DISABLED_MARKER, is_spool_file};
+use bureau_core::command;
 use serde_json::{Map, Value, json};
 
 use crate::console::Console;
@@ -732,11 +733,15 @@ pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
     }
     if !r.write {
         if r.undo {
-            con.say("\nNothing written. Run `bureau claude-setup --remove --write` to apply.");
+            con.say(&format!(
+                "\nNothing written. Run `{}` to apply.",
+                command::run("claude-setup --remove --write")
+            ));
         } else {
-            con.say(
-                "\nMerge this into your settings.json (or run `bureau claude-setup --write`):\n",
-            );
+            con.say(&format!(
+                "\nMerge this into your settings.json (or run `{}`):\n",
+                command::run("claude-setup --write")
+            ));
             let text = serde_json::to_string_pretty(&snippet(r.hook_cmd, r.status_cmd))
                 .unwrap_or_default();
             con.say(&text);
@@ -786,7 +791,10 @@ pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
         }
         if r.undo && r.omp {
             // omp's sessions come through the same folder.
-            con.say("  omp sessions are still reported (`bureau omp-setup --remove --write` stops them)");
+            con.say(&format!(
+                "  omp sessions are still reported (`{}` stops them)",
+                command::run("omp-setup --remove --write")
+            ));
             Ok(())
         } else if r.undo {
             spool_off(r.spool)

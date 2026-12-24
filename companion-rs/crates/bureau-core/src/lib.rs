@@ -28,6 +28,7 @@ pub mod ota;
 pub mod pairing;
 pub mod paths;
 pub mod peek;
+pub mod per_key;
 pub mod poller;
 pub mod private;
 pub mod protocol;

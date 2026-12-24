@@ -16,6 +16,21 @@ fn pair_todo() -> String {
     )
 }
 
+/// Another companion has the board (`why`: who, in the link's words).
+fn board_busy(why: impl Into<String>) -> Standing {
+    Standing::new("Board busy", Severity::Attention, why)
+        .to_do("Quit the other companion. This one asks again every 10 seconds.")
+}
+
+/// The board can't be reached now, and is asked again.
+fn waiting(why: impl std::fmt::Display) -> Standing {
+    Standing::new(
+        "Waiting for the board",
+        Severity::Working,
+        format!("{why}; trying again."),
+    )
+}
+
 /// How the companion is doing, given what the Runtime says.
 pub fn of(status: &Status) -> Standing {
     match status {
@@ -28,14 +43,9 @@ pub fn of(status: &Status) -> Standing {
             Severity::Good,
             "Connected to your board. This page updates every couple of seconds.",
         ),
-        Status::Busy(who) => Standing::new("Board busy", Severity::Attention, who.as_str())
-            .to_do("Quit the other companion. This one asks again every 10 seconds."),
+        Status::Busy(who) => board_busy(who.as_str()),
         Status::CantSignIn(e) => cant_sign_in(e),
-        Status::Retrying(why) => Standing::new(
-            "Waiting for the board",
-            Severity::Working,
-            format!("{why}; trying again."),
-        ),
+        Status::Retrying(why) => waiting(why),
         Status::Stopped(Stopped::AlreadyRunning) => {
             Standing::blocked(&Stopped::AlreadyRunning.to_string())
                 .to_do("Quit the other companion, then choose Resume.")
@@ -57,13 +67,8 @@ fn cant_sign_in(e: &LinkError) -> Standing {
         }
         (_, Remedy::Fix) => Standing::new("Can't sign in", Severity::Bad, e.to_string())
             .to_do("Fix this on the computer; it signs in by itself once it can."),
-        (_, Remedy::Wait) => Standing::new("Board busy", Severity::Attention, e.to_string())
-            .to_do("Quit the other companion. This one asks again every 10 seconds."),
-        (_, Remedy::Retry) => Standing::new(
-            "Waiting for the board",
-            Severity::Working,
-            format!("{e}; trying again."),
-        ),
+        (_, Remedy::Wait) => board_busy(e.to_string()),
+        (_, Remedy::Retry) => waiting(e),
     }
 }
 

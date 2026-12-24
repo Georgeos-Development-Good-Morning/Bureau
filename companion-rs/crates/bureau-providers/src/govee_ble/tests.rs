@@ -569,24 +569,27 @@ fn a_read_that_began_before_a_tap_was_acknowledged_is_older_than_it() {
         0,
         now,
     );
-    assert_eq!(b.known.map(|k| k.on), Some(false));
-    let acked_when_read_began = b.acked;
-    b.tap_acked(Known {
-        on: true,
-        brightness: 50,
+    let on = |b: &Book| b.light.reported().map(|(k, _)| k.status.on);
+    assert_eq!(on(&b), Some(false));
+    let asks_when_read_began = b.light.asks();
+    let tapped = Known {
+        status: Status {
+            on: true,
+            brightness: 50,
+            hue: None,
+        },
         mode: None,
-        hue: None,
-        at: now,
-    });
+    };
+    b.tap_acked(tapped, now);
     b.read_ok(
         &Reported {
             on: Some(false),
             ..Reported::default()
         },
-        acked_when_read_began,
+        asks_when_read_began,
         now,
     );
-    assert_eq!(b.known.map(|k| k.on), Some(true), "the tap is newer");
+    assert_eq!(on(&b), Some(true), "the tap is newer");
 }
 
 #[test]

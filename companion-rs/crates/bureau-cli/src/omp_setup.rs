@@ -32,6 +32,7 @@
 use std::path::{Path, PathBuf};
 
 use bureau_core::atomic;
+use bureau_core::command;
 
 use crate::claude_setup::{spool_off, spool_on};
 use crate::console::Console;
@@ -134,7 +135,10 @@ pub fn run(
             return 0;
         }
         if !write {
-            con.say("\nNothing removed. Run `bureau omp-setup --remove --write` to delete it.");
+            con.say(&format!(
+                "\nNothing removed. Run `{}` to delete it.",
+                command::run("omp-setup --remove --write")
+            ));
             return 0;
         }
         if let Err(e) = std::fs::remove_file(&path) {
@@ -153,11 +157,14 @@ pub fn run(
     let source = extension_source(exe);
     let current = ours && existing == source;
     if !write {
-        con.say(if current {
-            "  already installed"
+        if current {
+            con.say("  already installed");
         } else {
-            "  would write the extension (run `bureau omp-setup --write`)"
-        });
+            con.say(&format!(
+                "  would write the extension (run `{}`)",
+                command::run("omp-setup --write")
+            ));
+        }
         con.say(
             "\nThe board shows omp sessions on its Claude Code page, so Bureau's config.toml needs:\n\n[claude]\nenabled = true",
         );

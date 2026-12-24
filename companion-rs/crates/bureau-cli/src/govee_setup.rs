@@ -19,6 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bureau_core::board_slots;
+use bureau_core::command;
 use bureau_core::config::edit::{EditError, IfMissing, edit};
 use bureau_core::config::{MAX_CONFIG_BYTES, toml_fault};
 use bureau_core::lights::{Heard, Known, MAX_LIGHTS, SetUp};
@@ -30,10 +31,17 @@ use bureau_providers::govee_ble::BleLight;
 
 use crate::console::Console;
 
-pub const NO_LIGHTS: &str = "no lights answered. In the Govee Home app, open each light's settings and turn on \
+/// What to try when no light answered on the network.
+pub fn no_lights() -> String {
+    format!(
+        "no lights answered. In the Govee Home app, open each light's settings and turn on \
 LAN Control (not every model has it). If the companion is running, stop it and try \
 again: the lights answer on a port it also listens on. Lights without LAN Control: \
-try `bureau govee-scan --ble`.";
+try `{}`.",
+        command::run("govee-scan --ble")
+    )
+}
+
 pub const NO_BLE_LIGHTS: &str = "no Govee lights heard over Bluetooth. Is Bluetooth on, and the light powered and \
 within a few metres?";
 const SCAN_WAIT: Duration = Duration::from_secs(3);
@@ -128,7 +136,7 @@ pub fn print_found(found: &[Found], con: &mut dyn Console) {
         }
     }
     if found.is_empty() {
-        con.say(NO_LIGHTS);
+        con.say(&no_lights());
     }
 }
 
@@ -210,7 +218,7 @@ fn file_name(path: &Path) -> String {
 /// kept. A hand edit in a text editor takes no lock: it is only as safe as the editor's own save.
 pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize {
     if found.is_empty() {
-        con.say(NO_LIGHTS);
+        con.say(&no_lights());
         return 0;
     }
     let cannot = |con: &mut dyn Console, why: &str| {
@@ -395,7 +403,8 @@ pub fn run(add: bool, config_path: &Path, scan: Scan<'_>, con: &mut dyn Console)
         {
             eprintln!(
                 "couldn't scan for lights: port {GOVEE_LISTEN_PORT} is held by another program, most likely the \
-                 running Bureau companion (quit its tray icon, or stop `bureau run`) and try again"
+                 running Bureau companion (quit its tray icon, or stop `{}`) and try again",
+                command::run("run")
             );
             return 1;
         }
@@ -416,7 +425,10 @@ pub fn run(add: bool, config_path: &Path, scan: Scan<'_>, con: &mut dyn Console)
     } else {
         print_found(&found, con);
         if !found.is_empty() {
-            con.say("run `bureau govee-scan --add` to name them and add them to config.toml");
+            con.say(&format!(
+                "run `{}` to name them and add them to config.toml",
+                command::run("govee-scan --add")
+            ));
         }
     }
     0
@@ -452,7 +464,10 @@ pub fn run_ble(add: bool, config_path: &Path, scan: BleScan<'_>, con: &mut dyn C
         add_lights(&found, config_path, con);
     } else {
         print_found(&found, con);
-        con.say("run `bureau govee-scan --ble --add` to name them and add them to config.toml");
+        con.say(&format!(
+            "run `{}` to name them and add them to config.toml",
+            command::run("govee-scan --ble --add")
+        ));
     }
     0
 }

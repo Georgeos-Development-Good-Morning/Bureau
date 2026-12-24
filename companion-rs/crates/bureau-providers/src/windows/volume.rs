@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{
 };
 use windows::core::GUID;
 
-use crate::mic::{Mic, Microphones};
+use crate::mic::{Mic, Microphones, NotSet};
 
 /// Master volume scalar (0.0-1.0) to a whole percent; muted reads as 0, as PROTOCOL.md says.
 /// NaN counts as 0.
@@ -130,10 +130,10 @@ impl Mic for Endpoint {
             .map(|m| m.as_bool())
     }
 
-    fn set_muted(&self, muted: bool) -> bool {
-        let Some(mic) = &self.0 else { return false };
+    fn set_muted(&self, muted: bool) -> Result<(), NotSet> {
+        let mic = self.0.as_ref().ok_or(NotSet)?;
         // SAFETY: the event context is a zero GUID (none).
-        unsafe { mic.SetMute(muted, &GUID::zeroed()) }.is_ok()
+        unsafe { mic.SetMute(muted, &GUID::zeroed()) }.map_err(|_| NotSet)
     }
 }
 

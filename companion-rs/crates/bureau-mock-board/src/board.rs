@@ -61,7 +61,7 @@ pub struct Options {
 
 /// What becomes of an installed image. The board restarts into it on trial, `away_s` later it is
 /// back with `trial: true`, and then:
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Ending {
     /// after `trial_s` the firmware is kept (`trial: false`).
     #[default]

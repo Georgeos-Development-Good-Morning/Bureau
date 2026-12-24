@@ -542,6 +542,18 @@ impl LyricsSource for Lrclib {
 
 // ---- all three -----------------------------------------------------------------------------------
 
+/// What to do for a track now (`Lyrics::look`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Look {
+    /// Nothing to ask: its lines, or None when it has no synced lyrics.
+    Known(Option<Vec<Line>>),
+    /// Not known yet: `lookup` may be started.
+    Ask,
+    /// Not known, and not to be asked now: a lookup is running, or the last one failed and the
+    /// wait after it isn't over.
+    Wait,
+}
+
 /// `lookup(track)`: blocking. -> (done, lines): done false = could not ask now (error or backing
 /// off; try again later); lines None = this track has no synced lyrics.
 pub struct Lyrics {
@@ -585,7 +597,7 @@ impl Lyrics {
     }
 
     /// False while backing off after an error, or while a lookup is running: do not start one.
-    pub fn ready(&self) -> bool {
+    fn ready(&self) -> bool {
         !self.busy.load(Ordering::SeqCst) && self.backoff().ready(self.clock.mono())
     }
 
@@ -593,33 +605,33 @@ impl Lyrics {
         self.backoff.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// What the cache already knows of a track, the same shape as `lookup`'s answer, or None.
-    /// Never asks the network and never waits for a lookup that is running or for a backoff.
-    pub fn cached(&self, track: &TrackId) -> Option<Option<Vec<Line>>> {
+    /// What the cache knows of a track, or whether it may be asked for now. Never asks the network
+    /// and never waits: what is known is told also during a lookup or a backoff.
+    pub fn look(&self, track: &TrackId) -> Look {
         if !self.enabled || track.title.is_empty() {
-            return Some(None);
+            return Look::Known(None);
         }
-        let (known, lines) = self.store.get(&track.key());
-        known.then_some(lines)
+        match self.store.get(&track.key()) {
+            (true, lines) => Look::Known(lines),
+            _ if self.ready() => Look::Ask,
+            _ => Look::Wait,
+        }
     }
 
     pub fn lookup(&self, track: &TrackId) -> (bool, Option<Vec<Line>>) {
-        if !self.enabled || track.title.is_empty() {
-            return (true, None);
+        match self.look(track) {
+            Look::Known(lines) => return (true, lines),
+            Look::Wait => return (false, None),
+            Look::Ask => {}
         }
-        let key = track.key();
-        let (known, lines) = self.store.get(&key);
-        if known {
-            return (true, lines);
-        }
-        if !self.ready() || self.busy.swap(true, Ordering::SeqCst) {
+        if self.busy.swap(true, Ordering::SeqCst) {
             return (false, None);
         }
         let _busy = Busy(&self.busy);
         match self.source.find(track) {
             Ok(lines) => {
                 self.backoff().success(self.clock.mono());
-                self.store.put(&key, lines.clone());
+                self.store.put(&track.key(), lines.clone());
                 (true, lines)
             }
             Err(why) => {
@@ -770,12 +782,14 @@ impl Feed for LyricsFeed {
         {
             // What the cache knows is shown at once, whatever else the service is doing: the
             // network lookup (one at a time, and not during a backoff) is only for what it lacks.
-            if let Some(lines) = self.lyrics.cached(&track) {
-                self.resolved = true;
-                self.lines = lines.unwrap_or_default();
-                self.job = None;
-            } else if self.job.is_none() && self.lyrics.ready() {
-                self.start(track, key);
+            match self.lyrics.look(&track) {
+                Look::Known(lines) => {
+                    self.resolved = true;
+                    self.lines = lines.unwrap_or_default();
+                    self.job = None;
+                }
+                Look::Ask if self.job.is_none() => self.start(track, key),
+                Look::Ask | Look::Wait => {}
             }
         }
         let (mut line, mut next) = (String::new(), String::new());

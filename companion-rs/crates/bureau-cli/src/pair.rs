@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use bureau_core::command;
 use bureau_core::keyring::{CredentialStore, Keyring};
 use bureau_core::mdns::Found;
 use bureau_core::pairing::{PairError, is_code, request_token, save_pairing};
@@ -142,8 +143,9 @@ pub async fn run<S: CredentialStore>(
         Err(e) => {
             con.say(&format!(
                 "couldn't make an encrypted connection to {host}:{tls_port} ({}): not pairing without encryption. \
-Check the board's address and network (a board from before TLS needs updating first: `bureau update`).",
-                printable(&e.to_string(), 120)
+Check the board's address and network (a board from before TLS needs updating first: `{}`).",
+                printable(&e.to_string(), 120),
+                command::run("update")
             ));
             return 1;
         }
@@ -212,7 +214,10 @@ next to config.toml.",
             o.cfg_host
         ));
     }
-    con.say("Start the companion with `bureau run`.");
+    con.say(&format!(
+        "Start the companion with `{}`.",
+        command::run("run")
+    ));
     0
 }
 

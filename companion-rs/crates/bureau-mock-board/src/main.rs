@@ -75,8 +75,8 @@ struct Args {
     ota_legacy: bool,
     /// What becomes of an installed image: kept after the trial, a crash that goes back to the old
     /// firmware, a board that never returns, or one without Wi-Fi that stays on trial
-    #[arg(long, default_value = "kept", value_parser = ["kept", "crashes", "vanishes", "no-wifi"])]
-    ota_ending: String,
+    #[arg(long, value_enum, default_value_t)]
+    ota_ending: Ending,
     /// Seconds the board is away after an install (and after a crash)
     #[arg(long, default_value_t = 0.0)]
     ota_away: f64,
@@ -107,12 +107,7 @@ async fn main() {
             answer_after: args.ota_answer_after,
             confirm: !args.no_ota_confirm,
             legacy: args.ota_legacy,
-            ending: match args.ota_ending.as_str() {
-                "crashes" => Ending::Crashes,
-                "vanishes" => Ending::Vanishes,
-                "no-wifi" => Ending::NoWifi,
-                _ => Ending::Kept,
-            },
+            ending: args.ota_ending,
             away_s: args.ota_away,
             trial_s: args.ota_trial,
             ..OtaOptions::default()

@@ -14,11 +14,11 @@
 //! - **One tap at a time** per light is the kind's to keep (`Turns`): two taps that both start
 //!   from "off" would both send "on".
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use bureau_core::lights::Tap;
+use bureau_core::per_key::PerKey;
 
 use crate::govee::{Hue, Status};
 
@@ -106,7 +106,7 @@ pub fn plan(believed: Option<Status>, tap: Option<Tap>) -> Option<Plan> {
 }
 
 /// One light: what was heard of it and what was asked since. `S` is what a kind knows of a light
-/// (the LAN's `Status`).
+/// (the LAN's `Status`; over Bluetooth also the mode it is in).
 #[derive(Debug, Clone)]
 pub struct Light<S: Copy> {
     heard: Option<(S, Instant)>,
@@ -192,18 +192,25 @@ impl<S: Copy> Light<S> {
 }
 
 /// One tap at a time per light: the lock a kind holds from reading what a light is believed to be
-/// to sending what follows.
+/// to sending what follows (over Bluetooth, to its acknowledgement).
 #[derive(Default)]
-pub struct Turns(Mutex<HashMap<String, Arc<Mutex<()>>>>);
+pub struct Turns(PerKey<String, Mutex<()>>);
 
 impl Turns {
     pub fn of(&self, id: &str) -> Arc<Mutex<()>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.to_owned())
-            .or_default()
-            .clone()
+        self.0.of(id.to_owned(), Mutex::default)
+    }
+}
+
+/// `m`'s lock, or None when whoever has it still does at `until` (tried at least once).
+pub fn lock_by<T>(m: &Mutex<T>, until: Instant) -> Option<MutexGuard<'_, T>> {
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= until => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        }
     }
 }
 
@@ -224,6 +231,18 @@ mod tests {
 
     fn after(plan_of: Option<Plan>) -> Plan {
         plan_of.expect("a Govee tap")
+    }
+
+    #[test]
+    fn a_turn_is_waited_for_until_the_deadline_and_is_per_light() {
+        let turns = Turns::default();
+        let (a, b) = (turns.of("a"), turns.of("b"));
+        let held = a.lock().unwrap();
+        let again = turns.of("a");
+        assert!(lock_by(&again, t0() + Duration::from_millis(30)).is_none());
+        assert!(lock_by(&b, t0()).is_some(), "another light's is free");
+        drop(held);
+        assert!(lock_by(&again, t0()).is_some());
     }
 
     #[test]

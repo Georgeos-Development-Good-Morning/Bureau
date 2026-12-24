@@ -22,7 +22,7 @@
 //! app can reach the light too. Nothing is sent to keep it alive in between.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ use bureau_core::lights::{LightConfig, Request, Tap};
 
 use crate::govee::{Hue, Status};
 use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
-use crate::light_state::{Cmd, plan};
+use crate::light_state::{Cmd, Light, Turns, UNHEARD, lock_by, plan};
 use crate::lights::LightKind;
 
 /// The characteristic frames are written to, and the one the light answers on.
@@ -559,16 +559,9 @@ impl Link {
 
     /// Lets go of every light, waiting a moment for an exchange in progress.
     pub fn close_all(&self) {
-        let until = Instant::now() + Duration::from_secs(1);
-        loop {
-            match self.radio.try_lock() {
-                Ok(mut g) => return g.clear(),
-                Err(TryLockError::Poisoned(p)) => return p.into_inner().clear(),
-                Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(TryLockError::WouldBlock) => return, // the process is ending anyway
-            }
+        // Still busy then: the process is ending anyway.
+        if let Some(mut conns) = lock_by(&self.radio, Instant::now() + Duration::from_secs(1)) {
+            conns.clear();
         }
     }
 
@@ -580,35 +573,21 @@ impl Link {
 
 // ---- what is known of each light -----------------------------------------------------------------
 
-/// A light as last heard from.
+/// What is known of a light over Bluetooth: its state, and the sub-mode it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Known {
-    on: bool,
-    brightness: u8,
+    status: Status,
     mode: Option<u8>,
-    hue: Option<Hue>,
-    at: Instant,
-}
-
-impl Known {
-    fn status(&self) -> Status {
-        Status {
-            on: self.on,
-            brightness: self.brightness,
-            hue: self.hue,
-        }
-    }
 }
 
 #[derive(Default)]
 struct Book {
-    known: Option<Known>,
+    /// What it was heard to be. A tap is acknowledged by the light itself, so nothing here is
+    /// ever only asked (`Light::confirmed`, never `Light::asked`).
+    light: Light<Known>,
     /// After failed reads: the wait, and when to ask next.
     wait: Option<Duration>,
     next: Option<Instant>,
-    /// Taps acknowledged: a status read that started before the latest one is older than it. A
-    /// count, not a time: the clock can stand still for ~16 ms on Windows.
-    acked: u64,
 }
 
 impl Book {
@@ -626,14 +605,12 @@ impl Book {
         wait
     }
 
-    /// A read that was answered, begun when `acked_before` taps had been acknowledged.
-    fn read_ok(&mut self, status: &Reported, acked_before: u64, now: Instant) {
+    /// A read that was answered, requested when `asks_before` taps had been acknowledged: one
+    /// acknowledged since is newer.
+    fn read_ok(&mut self, status: &Reported, asks_before: u64, now: Instant) {
         self.wait = None;
         self.next = None;
-        if self.acked != acked_before {
-            return; // a tap was acknowledged while this was on its way: that is newer
-        }
-        let prev = self.known;
+        let prev = self.light.reported().map(|(k, _)| k);
         let mut hue = match (status.color, status.kelvin) {
             (_, Some(k)) => Some(Hue::Kelvin(k)),
             (Some((r, g, b)), None) => Some(Hue::Color(r, g, b)),
@@ -645,27 +622,28 @@ impl Book {
         {
             // An RGBIC light only says it shows one colour or white (an H6102 reads back
             // `15 01 00 00` for both), not which: the one it last acknowledged is still it.
-            hue = prev.and_then(|p| p.hue);
+            hue = prev.and_then(|p| p.status.hue);
         }
-        self.known = Some(Known {
-            on: status.on.unwrap_or(false),
-            brightness: status
-                .brightness
-                .or(prev.map(|p| p.brightness))
-                .unwrap_or(100),
+        let known = Known {
+            status: Status {
+                on: status.on.unwrap_or(false),
+                brightness: status
+                    .brightness
+                    .or(prev.map(|p| p.status.brightness))
+                    .unwrap_or(100),
+                hue,
+            },
             mode: status.mode,
-            hue,
-            at: now,
-        });
+        };
+        self.light.heard(known, asks_before, now);
     }
 
     /// Every frame of a tap acknowledged by the light itself: that is its answer. It is
     /// reachable again, so it goes back to the normal status reads.
-    fn tap_acked(&mut self, k: Known) {
+    fn tap_acked(&mut self, k: Known, now: Instant) {
         self.wait = None;
         self.next = None;
-        self.known = Some(k);
-        self.acked += 1;
+        self.light.confirmed(k, now);
     }
 }
 
@@ -686,35 +664,7 @@ struct Shared {
     pollers: AtomicUsize,
     wake: Condvar,
     wake_lock: Mutex<()>,
-    /// The lights a tap is under way for.
-    tapped: Mutex<HashSet<String>>,
-}
-
-/// One tap at a time per light, from what it reads of the state to its acknowledgement: two
-/// toggles that both start from "off" would both send "on".
-struct Turn<'a> {
-    shared: &'a Shared,
-    id: &'a str,
-}
-
-impl<'a> Turn<'a> {
-    fn take(shared: &'a Shared, id: &'a str, until: Instant) -> Option<Self> {
-        loop {
-            if shared.tapped().insert(id.to_owned()) {
-                return Some(Self { shared, id });
-            }
-            if Instant::now() >= until {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-impl Drop for Turn<'_> {
-    fn drop(&mut self) {
-        self.shared.tapped().remove(self.id);
-    }
+    turns: Turns,
 }
 
 /// When the kind is dropped (the companion stops), the poll ends and every light is let go.
@@ -732,10 +682,6 @@ impl Drop for StopOnDrop {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn tapped(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.tapped.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn address(&self, c: &LightConfig) -> Option<u64> {
@@ -759,7 +705,13 @@ impl Shared {
             return Duration::ZERO;
         };
         let p = profile_for(&c.sku, &c.dialect);
-        let acked_before = self.state().book.entry(c.id.clone()).or_default().acked;
+        let asks_before = self
+            .state()
+            .book
+            .entry(c.id.clone())
+            .or_default()
+            .light
+            .asks();
         let replies = self.link.exchange_for(tap, addr, &queries(), timeout);
         let status = parse_status(&replies.unwrap_or_default(), p);
         let mut st = self.state();
@@ -772,7 +724,7 @@ impl Shared {
             }
             return book.read_failed(Instant::now());
         }
-        book.read_ok(&status, acked_before, Instant::now());
+        book.read_ok(&status, asks_before, Instant::now());
         Duration::ZERO
     }
 
@@ -825,7 +777,7 @@ impl GoveeBle {
             pollers: AtomicUsize::new(0),
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
-            tapped: Mutex::default(),
+            turns: Turns::default(),
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -889,8 +841,8 @@ impl LightKind for GoveeBle {
 
     fn describe(&self, c: &LightConfig, now: Instant) -> Description {
         let st = self.shared.state();
-        let known = st.book.get(&c.id).and_then(|b| b.known);
-        let known = known.map(|k| (k.status(), k.at));
+        let known = st.book.get(&c.id).and_then(|b| b.light.reported());
+        let known = known.map(|(k, at)| (k.status, at));
         Description {
             reading: Reading {
                 can_color: true,
@@ -918,10 +870,17 @@ impl LightKind for GoveeBle {
         };
         let p = profile_for(&c.sku, &c.dialect);
         let until = Instant::now() + EXCHANGE;
-        let Some(_turn) = Turn::take(sh, &c.id, until) else {
+        // One tap at a time per light, from what it is known to be to its acknowledgement.
+        let turn = sh.turns.of(&c.id);
+        let Some(_turn) = lock_by(&turn, until) else {
             return Err(ActionError::new("not found"));
         };
-        let known = || sh.state().book.get(&c.id).and_then(|b| b.known);
+        let known = || {
+            let st = sh.state();
+            st.book
+                .get(&c.id)
+                .and_then(|b| b.light.believed(Instant::now()))
+        };
         if req.tap == Some(Tap::Toggle) && known().is_none() {
             // Never heard from: ask first, or a light that is on is told to turn on. If it
             // doesn't say, it is taken to be off. The connection stays open for the tap.
@@ -929,11 +888,8 @@ impl LightKind for GoveeBle {
             sh.read_for(true, c, left.saturating_sub(TOGGLE_RESERVE));
         }
         let mut k = known().unwrap_or(Known {
-            on: false,
-            brightness: 100,
+            status: UNHEARD,
             mode: None,
-            hue: None,
-            at: Instant::now(),
         });
         let scene_code = match req.scene.as_deref() {
             Some(wanted) => {
@@ -951,7 +907,7 @@ impl LightKind for GoveeBle {
         } else {
             Some(req.tap.ok_or_else(failed)?)
         };
-        let Some(plan) = plan(Some(k.status()), tap) else {
+        let Some(plan) = plan(Some(k.status), tap) else {
             return Err(failed());
         };
         let mut frames: Vec<Frame> = plan
@@ -964,7 +920,7 @@ impl LightKind for GoveeBle {
                 Cmd::Colour(Hue::Kelvin(v)) => white_frame(*v, p),
             })
             .collect();
-        (k.on, k.brightness, k.hue) = (plan.becomes.on, plan.becomes.brightness, plan.becomes.hue);
+        k.status = plan.becomes;
         match (scene_code, tap) {
             (Some(code), _) => {
                 k.mode = Some(SCENE_MODE);
@@ -984,12 +940,11 @@ impl LightKind for GoveeBle {
         if !frames.iter().all(|f| acked(&replies, f)) {
             return Err(failed());
         }
-        k.at = Instant::now();
         sh.state()
             .book
             .entry(c.id.clone())
             .or_default()
-            .tap_acked(k);
+            .tap_acked(k, Instant::now());
         Ok(())
     }
 }

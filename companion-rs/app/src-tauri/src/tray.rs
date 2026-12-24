@@ -30,18 +30,13 @@ pub fn menu_text(state: RunState) -> &'static str {
     }
 }
 
-/// The icon's tooltip: what the window's Status page says (`Standing`), shortened.
-pub fn tooltip(standing: &Standing) -> String {
-    standing.tooltip()
-}
-
 /// Called from whichever thread changed the companion's state or standing, and never waits for the
 /// main thread: `set_text` and `set_tooltip` do when called elsewhere, the caller may hold the
 /// companion's lock, and Quit takes that lock on the main thread (the two waited for each other).
 /// So the drawing is only handed over; the main thread draws in the order it was handed.
 pub fn show_state(state: RunState, standing: &Standing) {
     let Some(ui) = UI.get() else { return };
-    let (text, tip) = (menu_text(state), tooltip(standing));
+    let (text, tip) = (menu_text(state), standing.tooltip());
     let _ = ui.tray.app_handle().run_on_main_thread(move || {
         if let Some(ui) = UI.get() {
             let _ = ui.pause.set_text(text);
@@ -118,7 +113,7 @@ pub fn build(app: &tauri::App, ctx: Shared) -> tauri::Result<()> {
         .ok_or_else(|| tauri::Error::AssetNotFound("icon".into()))?;
     let tray = TrayIconBuilder::new()
         .icon(icon)
-        .tooltip(tooltip(&standing))
+        .tooltip(standing.tooltip())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -187,8 +182,8 @@ mod tests {
         assert_eq!(menu_text(RunState::Running), "Pause");
         for s in [RunState::Paused, RunState::Blocked, RunState::Stopped] {
             assert_eq!(menu_text(s), "Resume");
-            assert_ne!(tooltip(&Standing::of_gate(s, "")), "Bureau");
+            assert_ne!(Standing::of_gate(s, "").tooltip(), "Bureau");
         }
-        assert_eq!(tooltip(&Standing::paused()), "Bureau (paused)");
+        assert_eq!(Standing::paused().tooltip(), "Bureau (paused)");
     }
 }

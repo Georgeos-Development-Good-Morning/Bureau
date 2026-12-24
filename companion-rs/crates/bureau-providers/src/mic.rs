@@ -13,12 +13,15 @@ use bureau_core::actions::ActionError;
 use bureau_core::feed::{Feed, Payload, Policy};
 use serde_json::Value;
 
+/// The microphone would not be muted or unmuted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotSet;
+
 /// One default microphone, as its OS lets it be read and set.
 pub trait Mic {
     /// None: it can't say.
     fn muted(&self) -> Option<bool>;
-    /// False: it could not be set.
-    fn set_muted(&self, muted: bool) -> bool;
+    fn set_muted(&self, muted: bool) -> Result<(), NotSet>;
 }
 
 /// What an OS offers: its default microphones, asked for every time (the person may change them).
@@ -53,9 +56,10 @@ pub fn toggle(mics: &dyn Microphones) -> Result<(), ActionError> {
     }
     let target = !before.iter().all(|m| *m);
     for (done, mic) in list.iter().enumerate() {
-        if !mic.set_muted(target) {
+        if mic.set_muted(target).is_err() {
             for (back, was) in list.iter().zip(&before).take(done) {
-                back.set_muted(*was);
+                // The key has failed whether or not this one goes back.
+                let _ = back.set_muted(*was);
             }
             return Err(ActionError::new("failed"));
         }
@@ -100,8 +104,8 @@ impl Feed for MicFeed {
 }
 
 /// A set of microphones for tests of what runs on them.
-#[doc(hidden)]
-pub mod tests_support {
+#[cfg(test)]
+pub(crate) mod tests_support {
     use super::*;
     use std::sync::Mutex;
 
@@ -137,13 +141,13 @@ pub mod tests_support {
         fn muted(&self) -> Option<bool> {
             self.fake.lock().unwrap()[self.at]
         }
-        fn set_muted(&self, muted: bool) -> bool {
+        fn set_muted(&self, muted: bool) -> Result<(), NotSet> {
             if self.refuses {
-                return false;
+                return Err(NotSet);
             }
             self.fake.lock().unwrap()[self.at] = Some(muted);
             self.sets.lock().unwrap().push((self.at, muted));
-            true
+            Ok(())
         }
     }
 

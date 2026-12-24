@@ -596,6 +596,45 @@ mod tests {
         }
     }
 
+    /// The crates whose texts a person reads.
+    const SAYS: [&str; 4] = [
+        "bureau-cli",
+        "bureau-core",
+        "bureau-providers",
+        "bureau-runtime",
+    ];
+
+    /// A text names a command through `command::run`, which knows what the program is called on
+    /// this computer (`bureau-cli` where it was installed): never by hand. Comments and tests may.
+    #[test]
+    fn no_text_writes_the_commands_name_by_hand() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for name in SAYS {
+            read_all(&root.join("crates").join(name).join("src"), &mut files);
+        }
+        read_all(&root.join("app/src-tauri/src"), &mut files);
+        let mut lines = 0;
+        let mut by_hand = Vec::new();
+        for (path, text) in &files {
+            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("tests.rs") {
+                continue;
+            }
+            let text = text.replace("\r\n", "\n");
+            let shipped = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+            for line in shipped.lines().map(str::trim) {
+                lines += 1;
+                // What marks omp's extension file as Bureau's is matched, not typed.
+                let allowed = line.starts_with("//") || line.starts_with("const MARK:");
+                if !allowed && (line.contains("`bureau ") || line.contains("`bureau-cli ")) {
+                    by_hand.push(format!("{}: {line}", path.display()));
+                }
+            }
+        }
+        assert!(lines > 10_000, "{lines}: the sources were not found");
+        assert!(by_hand.is_empty(), "{by_hand:#?}");
+    }
+
     /// Every command a message, the settings window or the example config tells someone to run
     /// exists. (Comments are read too: they should name real commands as well.)
     #[test]
@@ -609,12 +648,7 @@ mod tests {
         known.extend(["stop-app", "shortcut"].map(String::from));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
-        for dir in [
-            "bureau-cli",
-            "bureau-core",
-            "bureau-providers",
-            "bureau-runtime",
-        ] {
+        for dir in SAYS {
             read_all(&root.join("crates").join(dir).join("src"), &mut files);
         }
         read_all(&root.join("app/src-tauri/src"), &mut files);
