@@ -588,7 +588,7 @@ impl Lyrics {
             source,
             store: LyricsStore::new(cache, clock.clone()),
             retry: Mutex::new((
-                Tries::new("Lyrics", "LRCLIB refused"),
+                Tries::new("Lyrics", "LRCLIB refused").quietly(),
                 Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S),
             )),
             clock,
@@ -826,9 +826,12 @@ impl Feed for LyricsFeed {
         let mut payload = Payload::new();
         payload.insert("line".into(), line.into());
         payload.insert("next".into(), next.into());
+        // A lookup's failure matters only while the track playing still waits for its lyrics: a
+        // track the cache knows, or silence, has no trouble of its own.
+        let waiting = self.key.is_some() && !self.resolved;
         Ok(Reading {
             message: Some(payload),
-            trouble: self.lyrics.trouble(),
+            trouble: if waiting { self.lyrics.trouble() } else { None },
             ..Reading::default()
         })
     }
@@ -1602,13 +1605,20 @@ no stamp here
             at: Instant::now(),
         }));
         let mut feed = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
-        let next = feed
-            .round(&bureau_core::feed::Round::default())
-            .map(|r| r.message)
-            .unwrap()
-            .unwrap()["next"]
-            .clone();
-        assert_eq!(next, json!("x"), "the first read, in the backoff");
+        let reading = feed.round(&bureau_core::feed::Round::default()).unwrap();
+        assert_eq!(
+            reading.message.unwrap()["next"],
+            json!("x"),
+            "the first read, in the backoff"
+        );
+        assert!(
+            lyrics.trouble().is_some(),
+            "the other track's lookup failed"
+        );
+        assert_eq!(
+            reading.trouble, None,
+            "but the track playing has its lyrics"
+        );
         assert_eq!(src.calls.lock().unwrap().len(), calls, "nothing was asked");
 
         // The same while another lookup is running (the service is busy).
@@ -1662,6 +1672,8 @@ no stamp here
             .map(|r| r.message)
             .unwrap();
         assert_eq!(calls(), 1, "backing off: no second lookup");
+        let waiting = feed.round(&bureau_core::feed::Round::default()).unwrap();
+        assert!(waiting.trouble.is_some(), "the track playing still waits");
         clock.advance(ERROR_RETRY_S + 1.0);
         *src.fail.lock().unwrap() = false;
         for _ in 0..200 {

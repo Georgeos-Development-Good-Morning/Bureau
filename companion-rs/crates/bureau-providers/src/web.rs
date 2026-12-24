@@ -206,6 +206,8 @@ pub struct Tries {
     /// Each failing part and why.
     failing: BTreeMap<String, String>,
     warn: WarnBudget,
+    /// An ordinary failure is logged at info, not warn (`quietly`).
+    quiet: bool,
 }
 
 impl Tries {
@@ -216,7 +218,15 @@ impl Tries {
             refused: false,
             failing: BTreeMap::new(),
             warn: WarnBudget::default(),
+            quiet: false,
         }
+    }
+
+    /// Logs an ordinary failure at info: for a service whose failing costs only a nicety (lyrics).
+    /// A refusal is still a warning.
+    pub fn quietly(mut self) -> Self {
+        self.quiet = true;
+        self
     }
 
     /// Whether to try a part now: its backoff says so and the credential was not refused.
@@ -266,10 +276,14 @@ impl Tries {
         };
         self.failing
             .insert(part.to_owned(), format!("{}{next}", f.text));
-        self.warn.warn_from(
-            self.service,
-            format_args!("{}, {part}: {}{next}", self.service, f.text),
-        );
+        if self.quiet {
+            tracing::info!("{}, {part}: {}{next}", self.service, f.text);
+        } else {
+            self.warn.warn_from(
+                self.service,
+                format_args!("{}, {part}: {}{next}", self.service, f.text),
+            );
+        }
         None
     }
 
