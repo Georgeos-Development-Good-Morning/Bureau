@@ -34,7 +34,7 @@ use bureau_core::text::{clip_utf8, printable};
 use serde_json::{Value, json};
 
 use crate::media::MediaSent;
-use crate::web::{Backoff, Clock, WebError, WebGet};
+use crate::web::{Backoff, Clock, Failure, Tries, WebError, WebGet};
 
 pub const API: &str = "https://lrclib.net/api";
 /// No repo URL: it moves, and nothing personal.
@@ -560,7 +560,8 @@ pub struct Lyrics {
     enabled: bool,
     source: Box<dyn LyricsSource>,
     store: LyricsStore,
-    backoff: Mutex<Backoff>,
+    /// The lookups' retry cycle (LRCLIB takes no key: nothing is ever refused).
+    retry: Mutex<(Tries, Backoff)>,
     clock: Arc<dyn Clock>,
     /// A lookup is running: one at a time, whichever feed (session) asked.
     busy: AtomicBool,
@@ -586,7 +587,10 @@ impl Lyrics {
             enabled: config.enabled,
             source,
             store: LyricsStore::new(cache, clock.clone()),
-            backoff: Mutex::new(Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S)),
+            retry: Mutex::new((
+                Tries::new("Lyrics", "LRCLIB refused"),
+                Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S),
+            )),
             clock,
             busy: AtomicBool::new(false),
         }
@@ -598,11 +602,19 @@ impl Lyrics {
 
     /// False while backing off after an error, or while a lookup is running: do not start one.
     fn ready(&self) -> bool {
-        !self.busy.load(Ordering::SeqCst) && self.backoff().ready(self.clock.mono())
+        !self.busy.load(Ordering::SeqCst) && {
+            let retry = self.retry();
+            retry.0.due(&retry.1, self.clock.mono())
+        }
     }
 
-    fn backoff(&self) -> std::sync::MutexGuard<'_, Backoff> {
-        self.backoff.lock().unwrap_or_else(|e| e.into_inner())
+    fn retry(&self) -> std::sync::MutexGuard<'_, (Tries, Backoff)> {
+        self.retry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Why the last lookup failed (the Status page), while it is the last word.
+    pub fn trouble(&self) -> Option<String> {
+        self.retry().0.text()
     }
 
     /// What the cache knows of a track, or whether it may be asked for now. Never asks the network
@@ -628,18 +640,19 @@ impl Lyrics {
             return (false, None);
         }
         let _busy = Busy(&self.busy);
-        match self.source.find(track) {
-            Ok(lines) => {
-                self.backoff().success(self.clock.mono());
+        // network, bad JSON, a reply that is too big: not cached
+        let found = self.source.find(track).map_err(Failure::new);
+        let mono = self.clock.mono();
+        let found = {
+            let (tries, backoff) = &mut *self.retry();
+            tries.settle("lookups", backoff, mono, found)
+        };
+        match found {
+            Some(lines) => {
                 self.store.put(&track.key(), lines.clone());
                 (true, lines)
             }
-            Err(why) => {
-                // network, bad JSON, a reply that is too big: not cached
-                let delay = self.backoff().failure(self.clock.mono());
-                tracing::info!("lyrics lookup failed ({why}); next try in {delay:.0} s");
-                (false, None)
-            }
+            None => (false, None),
         }
     }
 }
@@ -741,6 +754,10 @@ impl Feed for LyricsFeed {
         self.key = None;
         self.lines.clear();
         self.resolved = false;
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.lyrics.trouble()
     }
 
     fn read(&mut self) -> Result<Option<Payload>, String> {

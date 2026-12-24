@@ -40,6 +40,7 @@ use crate::govee_cloud::{Scene, SceneCloud, pick_scenes};
 use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
 use crate::light_state::{Cmd, Light, Turns, plan};
 use crate::lights::{LightKind, tap_request};
+use crate::web::{Backoff, Tries};
 
 pub const GOVEE_SCAN: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 4001);
@@ -330,7 +331,9 @@ struct State {
     sku: HashMap<String, String>,
     /// id -> what the board is offered, and when to fetch it again (cloud).
     scenes: HashMap<String, Vec<Offered>>,
-    scenes_due: HashMap<String, Instant>,
+    /// id -> when its scene list is due again (`SCENES_REFRESH` after a fetch, `SCENES_RETRY`
+    /// after a failure).
+    scenes_due: HashMap<String, Backoff>,
     /// The scene fetcher runs once per process.
     fetching: bool,
     /// What was heard of each light and what was asked since (`light_state`).
@@ -387,6 +390,16 @@ struct Shared {
     cloud: Option<Arc<dyn SceneCloud>>,
     /// One tap at a time per light.
     turns: Turns,
+    /// The scene fetches' retry cycle: a refused key ends them until the companion restarts.
+    scene_tries: Mutex<Tries>,
+    /// What `scenes_due` counts from.
+    epoch: Instant,
+}
+
+/// A light's scene list: fetched every `SCENES_REFRESH`, `SCENES_RETRY` after a failure.
+fn scene_backoff() -> Backoff {
+    let retry = SCENES_RETRY.as_secs_f64();
+    Backoff::new(SCENES_REFRESH.as_secs_f64(), retry, retry)
 }
 
 struct StopOnDrop(Arc<Shared>);
@@ -426,6 +439,11 @@ impl GoveeLan {
             no_adapter_said: AtomicBool::new(false),
             cloud,
             turns: Turns::default(),
+            scene_tries: Mutex::new(Tries::new(
+                "Govee",
+                "the Govee key was refused; no scenes until the companion restarts",
+            )),
+            epoch: Instant::now(),
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -524,34 +542,35 @@ impl Shared {
         };
         let lights = self.lock().lights.clone();
         for c in &lights {
+            let m = self.mono(now);
             let (sku, due) = {
-                let st = self.lock();
-                (
-                    st.sku.get(&c.id).cloned().unwrap_or_default(),
-                    st.scenes_due.get(&c.id).copied(),
-                )
+                let mut st = self.lock();
+                let sku = st.sku.get(&c.id).cloned().unwrap_or_default();
+                let backoff = st
+                    .scenes_due
+                    .entry(c.id.clone())
+                    .or_insert_with(scene_backoff);
+                (sku, self.scene_tries().due(backoff, m))
             };
-            if c.device.is_empty() || sku.is_empty() || due.is_some_and(|due| now < due) {
+            if c.device.is_empty() || sku.is_empty() || !due {
                 continue;
             }
-            let picked = match cloud.scenes(&sku, &c.device) {
-                Ok(all) => pick_scenes(&all, &c.scenes),
-                Err(why) => {
-                    // network, bad key, rate limit: keep what we had
-                    self.warnings.warn_from(
-                        "Govee",
-                        format_args!(
-                            "couldn't get the scenes of light {} from Govee: {}",
-                            printable(&c.id, 32),
-                            printable(&why, 120)
-                        ),
-                    );
-                    self.lock()
-                        .scenes_due
-                        .insert(c.id.clone(), now + SCENES_RETRY);
-                    continue;
-                }
+            // network, a refused key, a rate limit: keep what we had. Nothing held meanwhile.
+            let got = cloud
+                .scenes(&sku, &c.device)
+                .map_err(|f| f.about(&format!("the scenes of {}", printable(&c.id, 32))));
+            let all = {
+                let mut st = self.lock();
+                let backoff = st
+                    .scenes_due
+                    .entry(c.id.clone())
+                    .or_insert_with(scene_backoff);
+                self.scene_tries().settle(&c.id, backoff, m, got)
             };
+            let Some(all) = all else {
+                continue;
+            };
+            let picked = pick_scenes(&all, &c.scenes);
             if !c.scenes.is_empty() && picked.len() < c.scenes.len() {
                 self.warnings.warn(format_args!(
                     "light {}: only {} of its {} configured scenes exist in Govee",
@@ -560,11 +579,19 @@ impl Shared {
                     c.scenes.len()
                 ));
             }
-            let mut st = self.lock();
-            st.scenes
+            self.lock()
+                .scenes
                 .insert(c.id.clone(), picked.into_iter().map(Offered::new).collect());
-            st.scenes_due.insert(c.id.clone(), now + SCENES_REFRESH);
         }
+    }
+
+    /// `now` as seconds since this kind was made (what a `Backoff` counts in).
+    fn mono(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    fn scene_tries(&self) -> MutexGuard<'_, Tries> {
+        self.scene_tries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Asks a light for its state, noting how many taps had been asked: its answer is older than
@@ -974,6 +1001,11 @@ impl LightKind for GoveeLan {
         }
     }
 
+    /// Why the scene lists can't be fetched, when they can't.
+    fn trouble(&self) -> Option<String> {
+        self.shared.scene_tries().text()
+    }
+
     fn describe(&self, c: &LightConfig, now: Instant) -> Description {
         let st = self.shared.lock();
         // What was heard, never what was only asked: a UDP command is not an answer.
@@ -1127,6 +1159,7 @@ impl GoveeLan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::Failure;
 
     /// Exactly what the board is sent, key by key: which keys there are and in what order.
     #[test]
@@ -1409,6 +1442,8 @@ mod tests {
             no_adapter_said: AtomicBool::new(false),
             cloud: None,
             turns: Turns::default(),
+            scene_tries: Mutex::new(Tries::new("Govee", "refused")),
+            epoch: Instant::now(),
         };
         assert_eq!(shared.begin_start(), None, "no lights, nothing to start");
         shared.lock().lights = vec![LightConfig {
@@ -1469,14 +1504,18 @@ mod tests {
         ran: Mutex<Vec<(String, String, Scene)>>,
         calls: Mutex<Vec<(String, String)>>,
         fail: AtomicBool,
+        key_refused: AtomicBool,
         refuse: Mutex<Option<&'static str>>,
     }
 
     impl SceneCloud for FakeCloud {
-        fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, String> {
+        fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, Failure> {
             self.calls.lock().unwrap().push((sku.into(), device.into()));
+            if self.key_refused.load(Ordering::Relaxed) {
+                return Err(Failure::refused("permission denied (HTTP 401)"));
+            }
             if self.fail.load(Ordering::Relaxed) {
-                return Err("network down".into());
+                return Err(Failure::new("network down"));
             }
             Ok(self.available.lock().unwrap().clone())
         }
@@ -1763,6 +1802,29 @@ mod tests {
         assert_eq!(cloud.calls.lock().unwrap().len(), 1);
         govee.fetch_scenes(t0 + SCENES_RETRY);
         assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+    }
+
+    /// A refused key is not asked again every ten minutes, and the lights feed says why.
+    #[test]
+    fn a_refused_key_ends_the_scene_fetches_and_says_so() {
+        let cloud = Arc::new(FakeCloud::default());
+        let govee = setup(&cloud, desk(|c| c.sku = "H6008".into()));
+        let t0 = Instant::now();
+        cloud.fail.store(true, Ordering::Relaxed);
+        govee.fetch_scenes(t0);
+        assert_eq!(
+            govee.trouble().unwrap(),
+            "failing: the scenes of desk: network down (next try in 600 s)"
+        );
+        cloud.key_refused.store(true, Ordering::Relaxed);
+        govee.fetch_scenes(t0 + SCENES_RETRY);
+        assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            govee.trouble().unwrap(),
+            "the Govee key was refused; no scenes until the companion restarts"
+        );
+        govee.fetch_scenes(t0 + SCENES_RETRY * 10);
+        assert_eq!(cloud.calls.lock().unwrap().len(), 2, "not asked again");
     }
 
     #[test]

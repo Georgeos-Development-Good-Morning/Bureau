@@ -24,7 +24,7 @@ use bureau_core::secrets::Token;
 use bureau_core::text::printable;
 use serde_json::{Value, json};
 
-use crate::web::{Method, WebError, WebGet, WebRequest};
+use crate::web::{Failure, Method, WebError, WebGet, WebRequest};
 
 pub const API: &str = "https://openapi.api.govee.com/router/api/v1";
 /// A model with every scene Govee has is well under this.
@@ -189,8 +189,8 @@ pub fn pick_scenes(available: &[Scene], wanted: &[String]) -> Vec<Scene> {
 /// What the lights need of the cloud, so their tests need no network.
 pub trait SceneCloud: Send + Sync {
     /// Blocking (network). Every scene the light has: its DIY scenes, then Govee's. The text of
-    /// an error is for the log; it carries no key.
-    fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, String>;
+    /// an error carries no key; a refused key is `Failure::refused`.
+    fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, Failure>;
 
     /// Blocking (network). Err is a reason for the board when Govee refuses.
     fn run_scene(&self, sku: &str, device: &str, scene: &Scene) -> Result<(), ActionError>;
@@ -207,6 +207,14 @@ impl Fail {
         Self {
             reason,
             why: why.into(),
+        }
+    }
+
+    /// For the scene fetcher's retry cycle: a 401 or a 403 is the key refused.
+    fn failure(self) -> Failure {
+        Failure {
+            refused: self.reason == "permission denied",
+            ..Failure::new(self.why)
         }
     }
 }
@@ -306,15 +314,15 @@ impl GoveeCloud {
 }
 
 impl SceneCloud for GoveeCloud {
-    fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, String> {
+    fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, Failure> {
         let target = json!({"sku": sku, "device": device});
         let mut found = parse_scenes(
             &self
                 .call("/device/diy-scenes", target.clone())
-                .map_err(|f| f.why)?,
+                .map_err(Fail::failure)?,
         );
         found.extend(parse_scenes(
-            &self.call("/device/scenes", target).map_err(|f| f.why)?,
+            &self.call("/device/scenes", target).map_err(Fail::failure)?,
         ));
         Ok(found)
     }
@@ -639,7 +647,7 @@ mod tests {
         let err = GoveeCloud::new(Token::new(KEY), web.clone())
             .scenes("H", "D")
             .unwrap_err();
-        assert_eq!(err, "permission denied (HTTP 401)");
+        assert_eq!(err, Failure::refused("permission denied (HTTP 401)"));
         assert_eq!(
             web.seen.lock().unwrap().len(),
             1,
@@ -648,7 +656,8 @@ mod tests {
         let web = Fake::answering(vec![ok(&reply("diyScene", json!([]))), status(429)]);
         let err = GoveeCloud::new(Token::new(KEY), web)
             .scenes("H", "D")
-            .unwrap_err();
+            .unwrap_err()
+            .text;
         assert!(err.starts_with("too soon") && !err.contains(KEY), "{err}");
     }
 

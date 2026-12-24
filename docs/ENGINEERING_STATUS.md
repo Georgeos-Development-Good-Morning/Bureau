@@ -20,6 +20,13 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   and `Shared::asked` are gone. Board check owed: a Bluetooth light in `flash_lights` turns
   orange for a permission request and comes back to its colour (and off, if it was off), and a
   LAN light at the same time is not held up by it.
+- **One retry cycle for web sources** (`web::Tries`, with `web::Failure`): try when due, settle
+  what came of it with no lock held across the request. Transit, STM, the calendars, GitHub (its
+  rate limit is a hold the cycle keeps, past any success), lyrics and Govee's scene lists all use
+  it. Fixed by it: a refused Govee key was asked again every 10 minutes and the Status page showed
+  nothing (now it stops and the lights feed says why); lyrics failures never reached the Status
+  page; the calendars never said when the next try was. `Policy.backoff` is gone: the four feeds
+  that set it always read Ok, so its branch never ran.
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 

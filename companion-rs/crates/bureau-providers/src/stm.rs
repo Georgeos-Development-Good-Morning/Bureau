@@ -22,8 +22,7 @@ use std::time::Duration;
 
 use bureau_core::feed::Payload;
 use bureau_core::secrets::Token;
-use bureau_core::text::{printable, scrub, strip_html};
-use bureau_core::throttle::WarnBudget;
+use bureau_core::text::strip_html;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,7 +32,7 @@ use crate::transit::{
     AppStop, Departure, MAX_DEPARTURES, MAX_MINUTES, MAX_TEXT, METRO_LINES, TransitRead,
     board_label, board_route, departure_json, line_json,
 };
-use crate::web::{Backoff, Clock, Trouble, WebError, WebGet};
+use crate::web::{Backoff, Clock, Failure, Tries, WebGet};
 use bureau_core::config::transit::StmSection;
 
 pub const STATUS_URL: &str = "https://api.stm.info/pub/od/i3/v2/messages/etatservice";
@@ -273,20 +272,13 @@ struct Inner {
     departures_at: Option<f64>,
     status_backoff: Backoff,
     trips_backoff: Backoff,
-    disabled: bool,
-    trouble: Trouble,
-}
-
-struct Failure {
-    text: String,
-    rejected: bool,
+    tries: Tries,
 }
 
 pub struct StmTransit {
     cfg: StmConfig,
     web: Arc<dyn WebGet>,
     clock: Arc<dyn Clock>,
-    warn: WarnBudget,
     inner: Mutex<Inner>,
 }
 
@@ -296,7 +288,6 @@ impl StmTransit {
             cfg,
             web,
             clock,
-            warn: WarnBudget::default(),
             inner: Mutex::new(Inner {
                 lines: Vec::new(),
                 lines_at: None,
@@ -304,14 +295,22 @@ impl StmTransit {
                 departures_at: None,
                 status_backoff: Backoff::new(STATUS_PERIOD_S, RETRY_FIRST_S, RETRY_CAP_S),
                 trips_backoff: Backoff::new(0.0, RETRY_FIRST_S, RETRY_CAP_S),
-                disabled: false,
-                trouble: Trouble::new("the key was refused; off until the companion restarts"),
+                tries: Tries::new(
+                    "STM",
+                    "the key was refused; off until the companion restarts",
+                ),
             }),
         }
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the part with this backoff is to be asked now.
+    fn due(&self, backoff: impl Fn(&Inner) -> &Backoff, mono: f64) -> bool {
+        let i = self.inner();
+        i.tries.due(backoff(&i), mono)
     }
 
     fn wants_buses(&self) -> bool {
@@ -323,27 +322,18 @@ impl StmTransit {
         let headers = [("apiKey", self.cfg.api_key.expose())];
         self.web
             .get(url, &headers, max_bytes, REQUEST_TIMEOUT)
-            .map_err(|e: WebError| Failure {
-                rejected: e.is_rejection(),
-                text: printable(&scrub(&e.to_string(), &[self.cfg.api_key.expose()]), 160),
-            })
+            .map_err(|e| Failure::of(&e, &[self.cfg.api_key.expose()]))
     }
 
     fn fetch_status(&self) -> Result<Vec<StmLine>, Failure> {
         let body = self.get(STATUS_URL, MAX_STATUS)?;
-        let data: StatusReply = lenient::from_slice(&body).map_err(|e| Failure {
-            text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
-            rejected: false,
-        })?;
+        let data: StatusReply = lenient::from_slice(&body).map_err(Failure::not_json)?;
         Ok(parse_status(&data))
     }
 
     fn fetch_departures(&self, now: f64) -> Result<Vec<Departure>, Failure> {
         let body = self.get(TRIPS_URL, MAX_TRIPS)?;
-        let refuse = |text: String| Failure {
-            text,
-            rejected: false,
-        };
+        let refuse = Failure::new;
         // An empty body is a server that said nothing, not "nothing is coming".
         if body.is_empty() {
             return Err(refuse("the reply is empty".into()));
@@ -376,40 +366,6 @@ impl StmTransit {
         }
         Ok(parse_departures(&feed, &self.cfg.stops, now))
     }
-
-    /// A failed part: back off (or, for a refused key, stop for good) and say so once.
-    fn failed(&self, what: &str, f: Failure, buses: bool, mono: f64) {
-        let mut inner = self.inner();
-        let part = if buses { "departures" } else { "status" };
-        if f.rejected {
-            inner.trouble.refused();
-            if !inner.disabled {
-                inner.disabled = true;
-                tracing::warn!(
-                    "STM refused the key ({}); transit stays off until the companion restarts",
-                    f.text
-                );
-            }
-            return;
-        }
-        let delay = if buses {
-            inner.trips_backoff.failure(mono)
-        } else {
-            inner.status_backoff.failure(mono)
-        };
-        inner.trouble.failing(
-            part,
-            &format!("{what}: {} (next try in {} s)", f.text, delay as u64),
-        );
-        drop(inner);
-        self.warn.warn_from(
-            "the STM service",
-            format_args!(
-                "STM {what} failed: {}; retrying in {}s",
-                f.text, delay as u64
-            ),
-        );
-    }
 }
 
 impl TransitRead for StmTransit {
@@ -421,40 +377,26 @@ impl TransitRead for StmTransit {
     fn read(&self) -> Payload {
         let (now, mono) = (self.clock.now(), self.clock.mono());
         if self.available() {
-            if self.cfg.metro {
-                let ready = {
-                    let i = self.inner();
-                    !i.disabled && i.status_backoff.ready(mono)
-                };
-                if ready {
-                    match self.fetch_status() {
-                        Ok(lines) => {
-                            let mut i = self.inner();
-                            i.lines = lines;
-                            i.lines_at = Some(now);
-                            i.status_backoff.success(mono);
-                            i.trouble.worked("status");
-                        }
-                        Err(f) => self.failed("service status", f, false, mono),
-                    }
+            if self.cfg.metro && self.due(|i| &i.status_backoff, mono) {
+                // No lock is held across the request.
+                let read = self.fetch_status().map_err(|f| f.about("service status"));
+                let i = &mut *self.inner();
+                if let Some(lines) = i.tries.settle("status", &mut i.status_backoff, mono, read) {
+                    i.lines = lines;
+                    i.lines_at = Some(now);
                 }
             }
-            if self.wants_buses() {
-                let ready = {
-                    let i = self.inner();
-                    !i.disabled && i.trips_backoff.ready(mono)
-                };
-                if ready {
-                    match self.fetch_departures(now) {
-                        Ok(rows) => {
-                            let mut i = self.inner();
-                            i.departures = rows;
-                            i.departures_at = Some(now);
-                            i.trips_backoff.success(mono);
-                            i.trouble.worked("departures");
-                        }
-                        Err(f) => self.failed("departures", f, true, mono),
-                    }
+            if self.wants_buses() && self.due(|i| &i.trips_backoff, mono) {
+                let read = self
+                    .fetch_departures(now)
+                    .map_err(|f| f.about("departures"));
+                let i = &mut *self.inner();
+                if let Some(rows) = i
+                    .tries
+                    .settle("departures", &mut i.trips_backoff, mono, read)
+                {
+                    i.departures = rows;
+                    i.departures_at = Some(now);
                 }
             }
         }
@@ -520,7 +462,7 @@ impl TransitRead for StmTransit {
     }
 
     fn trouble(&self) -> Option<String> {
-        self.inner().trouble.text()
+        self.inner().tries.text()
     }
 }
 

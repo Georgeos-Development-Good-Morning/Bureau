@@ -709,7 +709,11 @@ fn a_scan_cannot_share_the_status_port_with_a_running_companion() {
 struct LongNames;
 
 impl SceneCloud for LongNames {
-    fn scenes(&self, _sku: &str, _device: &str) -> Result<Vec<Scene>, String> {
+    fn scenes(
+        &self,
+        _sku: &str,
+        _device: &str,
+    ) -> Result<Vec<Scene>, bureau_providers::web::Failure> {
         Ok((0..12)
             .map(|k| Scene {
                 name: format!("{k:02}{}", "\u{1F305}".repeat(62)),

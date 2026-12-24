@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::localtime::days_from_civil;
+use crate::web::WebError;
 use crate::web::fakes::{FakeClock, FakeWeb};
 
 // The tests write the API's replies as JSON values; these read them the way the code reads a body.
@@ -723,7 +724,7 @@ fn the_feed_sends_every_reading_every_minute_with_a_long_timeout() {
     let feed = TransitFeed::new(Arc::new(r.app));
     let p = feed.policy();
     assert_eq!(p.period, Duration::from_secs(60));
-    assert!(p.always && p.backoff && p.timeout >= Duration::from_secs(60));
+    assert!(p.always && p.timeout >= Duration::from_secs(60));
     assert_eq!(feed.name(), "transit");
     assert_eq!(feed.capabilities(), ["transit"]);
 }
@@ -1053,7 +1054,7 @@ fn a_reply_that_is_not_json_is_a_failure_not_a_crash() {
     assert_eq!(r.web.calls(), 1);
     r.clock.advance(1000.0);
     let f = r.app.refresh(r.clock.now()).err().unwrap();
-    assert!(f.text.contains("not JSON") && !f.rejected, "{}", f.text);
+    assert!(f.text.contains("not JSON") && !f.refused, "{}", f.text);
 }
 
 // ---- config ------------------------------------------------------------------------------------

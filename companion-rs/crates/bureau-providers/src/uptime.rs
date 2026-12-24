@@ -202,7 +202,6 @@ impl Feed for UptimeFeed {
         Policy {
             timeout: FEED_TIMEOUT,
             always: true,
-            backoff: true,
             internet: true,
             ..Policy::new(PERIOD)
         }
@@ -368,7 +367,7 @@ mod tests {
         assert_eq!(one.capabilities(), vec!["uptime"]);
         let p = one.policy();
         assert_eq!(p.period, Duration::from_secs(60));
-        assert!(p.always && p.backoff && !p.steady);
+        assert!(p.always && !p.steady);
     }
 
     #[test]

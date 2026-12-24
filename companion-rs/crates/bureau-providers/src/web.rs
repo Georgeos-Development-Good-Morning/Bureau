@@ -1,13 +1,19 @@
 //! What the integrations that talk to a web service share: one blocking request, the clock, and
-//! when to try again after a failure.
+//! the retry cycle (`Tries`): try when due; on success stamp and clear; on a refused credential
+//! stop for good and say so once; on a rate limit wait as long as the service says; on any other
+//! failure back off and say when the next try is.
 //!
 //! The service sources (Transit, STM) take a `WebGet` and a `Clock` instead of making requests and
 //! reading the time themselves, so their tests run against recorded replies and a clock that
 //! moves when the test says. The real `WebGet` is in `bureau-runtime` (`web_http.rs`): the only
 //! place a network client is built for these services.
 
+use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::time::Instant;
 
+use bureau_core::text::{printable, scrub};
+use bureau_core::throttle::WarnBudget;
 use jiff::tz::TimeZone;
 
 use crate::localtime;
@@ -76,7 +82,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// When to try again: `period` after a success; after failures, `retry` doubling up to `cap`.
+/// When to try again: `period` after a success; after failures, `retry` doubling up to `cap`;
+/// never before a hold the service asked for (`hold`) is over, whatever succeeds meanwhile.
 /// Starts ready, so the first attempt happens straight away. Times are `Clock::mono` seconds.
 #[derive(Debug, Clone)]
 pub struct Backoff {
@@ -85,6 +92,7 @@ pub struct Backoff {
     cap: f64,
     failures: u32,
     next: Option<f64>,
+    held_until: f64,
 }
 
 impl Backoff {
@@ -95,11 +103,18 @@ impl Backoff {
             cap,
             failures: 0,
             next: None,
+            held_until: f64::NEG_INFINITY,
         }
     }
 
     pub fn ready(&self, now: f64) -> bool {
-        self.next.is_none_or(|next| now >= next)
+        self.next.is_none_or(|next| now >= next) && now >= self.held_until
+    }
+
+    /// The service asked for `secs` of quiet (a rate limit); returns how long is left of it.
+    pub fn hold(&mut self, now: f64, secs: f64) -> f64 {
+        self.held_until = self.held_until.max(now + secs.max(0.0));
+        self.held_until - now
     }
 
     pub fn success(&mut self, now: f64) {
@@ -117,38 +132,145 @@ impl Backoff {
     }
 }
 
-/// What a source tells of its failures (`Feed::trouble`): it keeps showing what it had, and says
-/// why it is not getting more. The reasons are the sources' own short texts (a status code, "the
-/// reply is not JSON"): never a key, a token or an address.
-#[derive(Debug, Clone)]
-pub struct Trouble {
-    /// What to say once the service has refused the credential (no more tries until a restart).
-    refused_text: &'static str,
-    refused: bool,
-    /// Each failing part (a request, a calendar) and why.
-    failing: std::collections::BTreeMap<String, String>,
+/// Why one try at a web service gave nothing. The text is a status code or the source's own words
+/// ("the reply is not JSON"): never a key, a token or an address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    pub text: String,
+    /// The service refused the credential: nothing is asked again until the companion restarts.
+    pub refused: bool,
+    /// The service said how long to wait (a rate limit), in seconds.
+    pub hold: Option<f64>,
 }
 
-impl Trouble {
-    pub fn new(refused_text: &'static str) -> Self {
+impl Failure {
+    pub fn new(text: impl Into<String>) -> Self {
         Self {
-            refused_text,
+            text: text.into(),
             refused: false,
-            failing: std::collections::BTreeMap::new(),
+            hold: None,
         }
     }
 
-    /// The service refused the credential: nothing is asked again until the companion restarts.
-    pub fn refused(&mut self) {
-        self.refused = true;
+    /// A failed request: its status or what went wrong, with `secrets` (a key) taken out; a 401
+    /// or a 403 is a refusal.
+    pub fn of(e: &WebError, secrets: &[&str]) -> Self {
+        Self {
+            text: printable(&scrub(&e.to_string(), secrets), 160),
+            refused: e.is_rejection(),
+            hold: None,
+        }
     }
 
-    pub fn failing(&mut self, part: &str, why: &str) {
-        self.failing.insert(part.to_owned(), why.to_owned());
+    /// A reply that could not be read as JSON.
+    pub fn not_json(e: impl Display) -> Self {
+        Self::new(format!(
+            "the reply is not JSON ({})",
+            printable(&e.to_string(), 80)
+        ))
     }
 
-    pub fn worked(&mut self, part: &str) {
-        self.failing.remove(part);
+    /// The service refused the credential.
+    pub fn refused(text: impl Into<String>) -> Self {
+        Self {
+            refused: true,
+            ..Self::new(text)
+        }
+    }
+
+    /// A rate limit: no try for `secs`.
+    pub fn held(text: impl Into<String>, secs: f64) -> Self {
+        Self {
+            hold: Some(secs),
+            ..Self::new(text)
+        }
+    }
+
+    /// The same, said of `what` ("departures: HTTP 500").
+    pub fn about(mut self, what: &str) -> Self {
+        self.text = format!("{what}: {}", self.text);
+        self
+    }
+}
+
+/// A web source's retry cycle, and what it tells of its failures (`Feed::trouble`): it keeps
+/// showing what it had and says why it is not getting more. Two steps, so no lock is held across
+/// a request: ask `due`, make the request with nothing held, then `settle` what came of it.
+/// One per source; its parts (a request, a calendar) each have their own `Backoff`.
+pub struct Tries {
+    /// Who is speaking, in the log ("Transit").
+    service: &'static str,
+    /// What to say once the service has refused the credential.
+    refused_text: &'static str,
+    refused: bool,
+    /// Each failing part and why.
+    failing: BTreeMap<String, String>,
+    warn: WarnBudget,
+}
+
+impl Tries {
+    pub fn new(service: &'static str, refused_text: &'static str) -> Self {
+        Self {
+            service,
+            refused_text,
+            refused: false,
+            failing: BTreeMap::new(),
+            warn: WarnBudget::default(),
+        }
+    }
+
+    /// Whether to try a part now: its backoff says so and the credential was not refused.
+    pub fn due(&self, backoff: &Backoff, mono: f64) -> bool {
+        !self.refused && backoff.ready(mono)
+    }
+
+    /// The credential was refused: nothing is tried again until the companion restarts.
+    pub fn is_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// What a try of `part` came to. Ok: `backoff` waits its period, and the part is no longer
+    /// failing. A refusal: no more tries at all, said once in the log. A rate limit: `backoff`
+    /// holds as long as asked. Anything else: `backoff` doubles its wait. Each failure is the
+    /// part's trouble, with when the next try is.
+    pub fn settle<T>(
+        &mut self,
+        part: &str,
+        backoff: &mut Backoff,
+        mono: f64,
+        result: Result<T, Failure>,
+    ) -> Option<T> {
+        let f = match result {
+            Ok(value) => {
+                backoff.success(mono);
+                self.failing.remove(part);
+                return Some(value);
+            }
+            Err(f) => f,
+        };
+        if f.refused {
+            if !std::mem::replace(&mut self.refused, true) {
+                tracing::warn!("{}: {} ({})", self.service, self.refused_text, f.text);
+            }
+            return None;
+        }
+        let wait = match f.hold {
+            Some(secs) => backoff.hold(mono, secs),
+            None => backoff.failure(mono),
+        };
+        // A part with no wait of its own is tried again on the feed's next round.
+        let next = if wait >= 1.0 {
+            format!(" (next try in {} s)", wait as u64)
+        } else {
+            String::new()
+        };
+        self.failing
+            .insert(part.to_owned(), format!("{}{next}", f.text));
+        self.warn.warn_from(
+            self.service,
+            format_args!("{}, {part}: {}{next}", self.service, f.text),
+        );
+        None
     }
 
     /// The trouble in a sentence; None when nothing is wrong.
@@ -315,6 +437,83 @@ mod tests {
         assert!(!b.ready(2999.0) && b.ready(3000.0));
         b.success(3000.0);
         assert_eq!(b.failure(3300.0), 60.0, "a success starts the count again");
+    }
+
+    /// The whole cycle, over a clock the test moves: success, failures backing off, a rate
+    /// limit's hold that a success does not shorten, and a refusal that ends it.
+    #[test]
+    fn tries_settle_each_outcome_and_say_when_the_next_try_is() {
+        let clock = fakes::FakeClock::at(0.0);
+        let mono = || clock.mono();
+        let mut tries = Tries::new(
+            "Svc",
+            "the key was refused; off until the companion restarts",
+        );
+        let mut b = Backoff::new(300.0, 60.0, 900.0);
+        let mut step = |tries: &mut Tries, r: Result<u8, Failure>| {
+            assert!(tries.due(&b, mono()), "due at {}", mono());
+            tries.settle("departures", &mut b, mono(), r)
+        };
+        assert_eq!(step(&mut tries, Ok(1)), Some(1));
+        assert_eq!(tries.text(), None);
+        clock.advance(300.0);
+        let failures = [
+            (60, Failure::of(&WebError::Status(500), &[]), "HTTP 500"),
+            (120, Failure::not_json("eof"), "the reply is not JSON (eof)"),
+        ];
+        for (wait, f, text) in failures {
+            assert_eq!(step(&mut tries, Err(f)), None);
+            assert_eq!(
+                tries.text().unwrap(),
+                format!("failing: {text} (next try in {wait} s)")
+            );
+            clock.advance(f64::from(wait));
+        }
+        // a rate limit: held that long
+        assert_eq!(
+            step(&mut tries, Err(Failure::held("rate limited", 600.0))),
+            None
+        );
+        assert_eq!(
+            tries.text().unwrap(),
+            "failing: rate limited (next try in 600 s)"
+        );
+        clock.advance(600.0);
+        assert_eq!(step(&mut tries, Ok(2)), Some(2), "over: asked again");
+        // a part with no wait of its own: no "next try"
+        let mut other = Backoff::new(0.0, 0.0, 0.0);
+        let pulls = Err::<(), _>(Failure::new("HTTP 502").about("pulls"));
+        tries.settle("other", &mut other, mono(), pulls);
+        assert_eq!(tries.text().unwrap(), "failing: pulls: HTTP 502");
+        // refused: nothing is due again
+        clock.advance(300.0);
+        let refused = Failure::of(&WebError::Status(401), &["secret"]);
+        assert!(refused.refused);
+        assert_eq!(step(&mut tries, Err(refused)), None);
+        assert!(tries.is_refused());
+        assert_eq!(
+            tries.text().unwrap(),
+            "the key was refused; off until the companion restarts"
+        );
+        clock.advance(10_000.0);
+        assert!(!tries.due(&b, mono()));
+    }
+
+    /// A rate limit's hold is not cut short by a success meanwhile.
+    #[test]
+    fn a_hold_outlasts_a_success() {
+        let mut b = Backoff::new(0.0, 0.0, 0.0);
+        assert_eq!(b.hold(10.0, 600.0), 600.0);
+        b.success(20.0);
+        assert!(!b.ready(609.0) && b.ready(610.0));
+    }
+
+    #[test]
+    fn a_failure_never_carries_the_secret() {
+        let e = WebError::Failed("bad key abc123 for you".into());
+        let f = Failure::of(&e, &["abc123"]);
+        assert!(!f.text.contains("abc123"), "{}", f.text);
+        assert!(!f.refused);
     }
 
     #[test]

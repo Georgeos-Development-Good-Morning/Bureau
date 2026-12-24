@@ -377,7 +377,11 @@ async fn lyrics_follow_the_media_message_and_the_mock_board_accepts_them() {
 struct FakeGovee;
 
 impl SceneCloud for FakeGovee {
-    fn scenes(&self, _sku: &str, _device: &str) -> Result<Vec<Scene>, String> {
+    fn scenes(
+        &self,
+        _sku: &str,
+        _device: &str,
+    ) -> Result<Vec<Scene>, bureau_providers::web::Failure> {
         Ok(vec![
             Scene {
                 name: "Sunrise".into(),

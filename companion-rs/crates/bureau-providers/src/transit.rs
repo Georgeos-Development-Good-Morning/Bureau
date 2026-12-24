@@ -28,14 +28,14 @@ use bureau_core::atomic;
 use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
-use bureau_core::text::{printable, scrub, strip_html};
+use bureau_core::text::{printable, strip_html};
 use bureau_core::throttle::WarnBudget;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::lenient::{self, Loose, Obj};
 use crate::localtime::Wall;
-use crate::web::{Backoff, Clock, Trouble, WebError, WebGet};
+use crate::web::{Backoff, Clock, Failure, Tries, WebGet};
 
 pub const API: &str = "https://external.transitapp.com/v4/public/";
 pub const STATE_FILE: &str = "transit-app-state.json";
@@ -520,7 +520,6 @@ impl Feed for TransitFeed {
         Policy {
             timeout: FEED_TIMEOUT,
             always: true,
-            backoff: true,
             internet: true,
             ..Policy::new(Duration::from_secs(60))
         }
@@ -555,9 +554,8 @@ struct Inner {
     lines: Vec<Line>,
     fetched_at: f64,
     backoff: Backoff,
-    /// The key was refused: no more calls until the companion restarts.
-    disabled: bool,
-    trouble: Trouble,
+    /// A refused key ends the calls until the companion restarts.
+    tries: Tries,
 }
 
 /// The state file's bytes, a little more than `MAX_STATE` at most.
@@ -585,19 +583,9 @@ fn lock_state(path: Option<&Path>) -> io::Result<StateLock> {
         .map(|file| StateLock(Some(file)))
 }
 
-/// Why a refresh gave nothing.
-struct Failure {
-    text: String,
-    rejected: bool,
-}
-
-impl From<io::Error> for Failure {
-    fn from(e: io::Error) -> Self {
-        Self {
-            text: format!("the budget file: {}", e.kind()),
-            rejected: false,
-        }
-    }
+/// The budget file could not be read or written.
+fn budget(e: io::Error) -> Failure {
+    Failure::new(format!("the budget file: {}", e.kind()))
 }
 
 pub struct TransitApp {
@@ -623,8 +611,10 @@ impl TransitApp {
                 lines: Vec::new(),
                 fetched_at: 0.0,
                 backoff: Backoff::new(0.0, RETRY_FIRST_S, RETRY_CAP_S),
-                disabled: false,
-                trouble: Trouble::new("the key was refused; off until the companion restarts"),
+                tries: Tries::new(
+                    "Transit",
+                    "the key was refused; off until the companion restarts",
+                ),
             }),
         };
         match lock_state(app.cfg.state.as_deref()) {
@@ -862,7 +852,7 @@ impl TransitApp {
     /// hours), and past `FRESH_S` however far apart the calls are.
     fn is_old(&self, inner: &Inner, now: f64, age: f64) -> bool {
         let turn = match self.every(inner, &self.wall(now)) {
-            Some(every) if !inner.disabled => every,
+            Some(every) if !inner.tries.is_refused() => every,
             _ => 0.0,
         };
         age > (turn + LATE_S).min(FRESH_S)
@@ -875,15 +865,15 @@ impl TransitApp {
         if !self.due(&self.inner(), now) {
             return Ok(None);
         }
-        let _held = lock_state(self.cfg.state.as_deref())?;
+        let _held = lock_state(self.cfg.state.as_deref()).map_err(budget)?;
         let mut inner = self.inner();
-        self.load(&mut inner)?;
+        self.load(&mut inner).map_err(budget)?;
         let now = self.clock.now();
         if !self.due(&inner, now) {
             return Ok(None);
         }
         self.count_call(&mut inner, now);
-        self.save(&inner)?;
+        self.save(&inner).map_err(budget)?;
         Ok(Some(now))
     }
 
@@ -893,10 +883,7 @@ impl TransitApp {
         params: &[(&str, String)],
     ) -> Result<StopDepartures, Failure> {
         let body = self.request_body(endpoint, params)?;
-        lenient::from_slice(&body).map_err(|e| Failure {
-            text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
-            rejected: false,
-        })
+        lenient::from_slice(&body).map_err(Failure::not_json)
     }
 
     /// One GET of the API: the reply's body.
@@ -913,10 +900,7 @@ impl TransitApp {
         ];
         self.web
             .get(&url, &headers, MAX_REPLY, REQUEST_TIMEOUT)
-            .map_err(|e| Failure {
-                rejected: e.is_rejection(),
-                text: self.safe(&e),
-            })
+            .map_err(|e| Failure::of(&e, &[self.cfg.api_key.expose()]))
     }
 
     /// One API call that is not a scheduled refresh (`bureau transit-find`): counted against the
@@ -924,9 +908,9 @@ impl TransitApp {
     /// The reply as JSON.
     pub fn get(&self, endpoint: &str, params: &[(&str, String)]) -> Result<Value, String> {
         {
-            let _held = lock_state(self.cfg.state.as_deref()).map_err(|e| Failure::from(e).text)?;
+            let _held = lock_state(self.cfg.state.as_deref()).map_err(|e| budget(e).text)?;
             let mut inner = self.inner();
-            self.load(&mut inner).map_err(|e| Failure::from(e).text)?;
+            self.load(&mut inner).map_err(|e| budget(e).text)?;
             let now = self.clock.now();
             let wall = self.wall(now);
             let used = if inner.month == wall.month_key() {
@@ -938,20 +922,16 @@ impl TransitApp {
                 return Err("Transit monthly budget exhausted".into());
             }
             self.count_call(&mut inner, now);
-            self.save(&inner).map_err(|e| Failure::from(e).text)?;
+            self.save(&inner).map_err(|e| budget(e).text)?;
         }
         let body = self.request_body(endpoint, params).map_err(|f| f.text)?;
-        serde_json::from_slice(&body)
-            .map_err(|e| format!("the reply is not JSON ({})", printable(&e.to_string(), 80)))
+        serde_json::from_slice(&body).map_err(|e| Failure::not_json(e).text)
     }
 
-    fn safe(&self, e: &WebError) -> String {
-        printable(&scrub(&e.to_string(), &[self.cfg.api_key.expose()]), 160)
-    }
-
-    fn refresh(&self, now: f64) -> Result<(), Failure> {
+    /// Blocking: one scheduled call, when one is due. Ok(false): none was.
+    fn refresh(&self, now: f64) -> Result<bool, Failure> {
         let Some(now) = self.reserve(now)? else {
-            return Ok(());
+            return Ok(false);
         };
         let mut ids: Vec<&str> = Vec::new();
         for s in &self.cfg.stops {
@@ -974,7 +954,7 @@ impl TransitApp {
         } else {
             Vec::new()
         };
-        let _held = lock_state(self.cfg.state.as_deref())?;
+        let _held = lock_state(self.cfg.state.as_deref()).map_err(budget)?;
         let mut inner = self.inner();
         // Keep reservations made while the request was on its way. If they can't be read, the
         // departures are shown but the file is left alone.
@@ -984,13 +964,11 @@ impl TransitApp {
             inner.lines = lines;
             inner.fetched_at = now;
             if kept.is_ok() {
-                self.save(&inner)?;
+                self.save(&inner).map_err(budget)?;
             }
         }
-        kept?;
-        inner.backoff.success(self.clock.mono());
-        inner.trouble.worked("departures");
-        Ok(())
+        kept.map_err(budget)?;
+        Ok(true)
     }
 }
 
@@ -1001,38 +979,20 @@ impl TransitRead for TransitApp {
 
     fn read(&self) -> Payload {
         let now = self.clock.now();
-        let (usable, mono) = {
+        let mono = self.clock.mono();
+        let due = self.available() && {
             let inner = self.inner();
-            (
-                self.available() && !inner.disabled && inner.backoff.ready(self.clock.mono()),
-                self.clock.mono(),
-            )
+            inner.tries.due(&inner.backoff, mono)
         };
-        if usable && let Err(f) = self.refresh(now) {
-            let mut inner = self.inner();
-            if f.rejected {
-                inner.trouble.refused();
-                if !inner.disabled {
-                    inner.disabled = true;
-                    tracing::warn!(
-                        "Transit refused the key ({}); departures stay off until the companion restarts",
-                        f.text
-                    );
+        if due {
+            // No lock is held across the call.
+            match self.refresh(now) {
+                Ok(false) => {}
+                done => {
+                    let inner = &mut *self.inner();
+                    let (tries, backoff) = (&mut inner.tries, &mut inner.backoff);
+                    tries.settle("departures", backoff, mono, done);
                 }
-            } else {
-                let delay = inner.backoff.failure(mono);
-                inner.trouble.failing(
-                    "departures",
-                    &format!("{} (next try in {} s)", f.text, delay as u64),
-                );
-                drop(inner);
-                self.warn.warn_from(
-                    "the Transit service",
-                    format_args!(
-                        "Transit departures failed: {}; retrying in {}s at the earliest",
-                        f.text, delay as u64
-                    ),
-                );
             }
         }
         self.remembered()
@@ -1081,7 +1041,7 @@ impl TransitRead for TransitApp {
     }
 
     fn trouble(&self) -> Option<String> {
-        self.inner().trouble.text()
+        self.inner().tries.text()
     }
 }
 

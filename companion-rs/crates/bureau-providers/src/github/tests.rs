@@ -337,7 +337,7 @@ fn the_feed_keeps_pythons_period_and_policy() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
     let p = GithubFeed::new(Arc::new(source(&web, &clock, &[]))).policy();
     assert_eq!(p.period, Duration::from_secs(300));
-    assert!(p.always && p.backoff && !p.steady);
+    assert!(p.always && !p.steady);
 }
 
 /// After the board forgot, the last message goes again without a request: its ages have grown by

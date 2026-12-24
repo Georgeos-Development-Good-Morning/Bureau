@@ -63,6 +63,12 @@ pub trait LightKind: Send + Sync {
     /// Do it. Blocking work belongs here: the lights' action handler calls it on a worker thread.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError>;
 
+    /// Why something this kind fetches for its lights (Govee's scene lists) is failing, for the
+    /// Status page.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
+
     // Borrowing a light for a flash: its colour is an ordinary `tap`, and so is putting it back.
 
     /// Its state, if it is known well enough to be put back after a flash (found, fresh; what a
@@ -773,6 +779,11 @@ impl Lights {
 }
 
 impl Lights {
+    /// The first kind's trouble (`LightKind::trouble`), if any.
+    pub fn trouble(&self) -> Option<String> {
+        self.kinds.iter().find_map(|k| k.trouble())
+    }
+
     /// Turns these lights `rgb` for `hold`, then puts each back: its own colour or white
     /// temperature, and off again if it was off (brightness untouched). Both are ordinary taps
     /// (`LightKind::tap`, a light that is off is woken by its colour), to every light at once.
@@ -887,6 +898,10 @@ impl bureau_core::feed::Feed for LightsFeed {
 
     fn read(&mut self) -> Result<Option<bureau_core::feed::Payload>, String> {
         Ok(Some(self.lights.payload()))
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.lights.trouble()
     }
 }
 

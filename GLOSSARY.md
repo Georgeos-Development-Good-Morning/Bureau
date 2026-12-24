@@ -183,6 +183,10 @@ _Avoid_: light status, cache
 The default microphones as an OS lists them (`bureau-providers/src/mic.rs`), with the rules over them: muted only when every one is, a key press mutes all unless all are muted, a failure puts back what was changed. The OS is only the adapter that reads and sets each one.
 _Avoid_: audio, mute provider
 
+**Web retry cycle**:
+How a source that asks a web service tries again (`bureau-providers/src/web.rs`, `Tries` with a `Backoff` per part): it asks whether a part is due, makes the request holding no lock, then settles what came of it: a success waits the period and clears the part's trouble; a refused key or token stops every try until the companion restarts and is said once; a rate limit holds as long as the service asked, whatever succeeds meanwhile; anything else backs off, doubling, and the trouble says when the next try is. What failed is a `Failure`, whose text never carries a key, a token or an address.
+_Avoid_: retry loop, error handling
+
 **Integration report**:
 What opening an integration decided, in words a person reads: on, not configured or unavailable on this computer, with the lines saying what it does or why it is absent (each light and how it is reached, the Transit source that runs) and the warnings its settings left. Made by the integration itself before anything is built, so `bureau doctor`, the log and the tray app's `Running::integrations` all show the companion's own decision. Never a secret's value.
 _Avoid_: status (the Runtime's), diagnostics, health

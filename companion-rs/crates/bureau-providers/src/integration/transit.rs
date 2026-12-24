@@ -404,7 +404,7 @@ mod tests {
         let (make, _) = t.feeds().into_iter().next().unwrap();
         let mut feed = make();
         let policy = feed.policy();
-        assert!(policy.always && policy.backoff);
+        assert!(policy.always);
         let payload = feed.read().unwrap().unwrap();
         let message = bureau_core::protocol::Message::new(feed.name(), payload);
         let decoded = bureau_core::protocol::Message::decode(&message.encode()).unwrap();

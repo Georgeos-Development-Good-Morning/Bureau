@@ -15,8 +15,6 @@ use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
 use crate::telemetry::{FeedsGuard, Telemetry};
 
-/// A failing network feed waits longer each time, up to this.
-pub const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 /// A feed that stalled is made again after this pause.
 pub const RESTART_PAUSE: Duration = Duration::from_secs(5);
 
@@ -46,8 +44,6 @@ pub struct Policy {
     pub timeout: Duration,
     /// Send every reading (the board ages it); false: only one that changed.
     pub always: bool,
-    /// A failed read waits longer each time (network integrations).
-    pub backoff: bool,
     /// The period runs from a round's start, not its end (the heartbeat).
     pub steady: bool,
     /// While the board's screen is dark: at least this long between rounds, and one at once when
@@ -66,7 +62,6 @@ impl Policy {
             period,
             timeout: Duration::from_secs(5),
             always: false,
-            backoff: false,
             steady: false,
             dark: None,
             internet: false,
@@ -307,15 +302,6 @@ struct Signals {
     forgot: watch::Receiver<u32>,
 }
 
-/// The wait after `failures` failures in a row: doubling, never above `max(period, MAX_BACKOFF)`.
-pub fn backoff_delay(period: Duration, failures: u32) -> Duration {
-    let factor = 2u32.saturating_pow(failures.min(30));
-    period
-        .checked_mul(factor)
-        .unwrap_or(MAX_BACKOFF)
-        .min(MAX_BACKOFF.max(period))
-}
-
 async fn run_one<F>(
     entry: Entry,
     welcome: Welcome,
@@ -381,7 +367,6 @@ async fn run_one<F>(
             continue;
         };
         let mut last: Option<Payload> = None;
-        let mut failures: u32 = 0;
         loop {
             let started = Instant::now();
             let lit = *screen.borrow_and_update();
@@ -423,7 +408,6 @@ async fn run_one<F>(
             let mut delay = pace.unwrap_or(policy.period);
             match read {
                 Ok(Ok(payload)) => {
-                    failures = 0;
                     telemetry.read_now(name, payload.as_ref());
                     match caught(|| feed.trouble()) {
                         Some(Some(why)) => failed(&why),
@@ -451,15 +435,8 @@ async fn run_one<F>(
                         }
                     }
                 }
-                Ok(Err(e)) => {
-                    if policy.backoff {
-                        failures += 1;
-                        delay = backoff_delay(policy.period, failures);
-                        failed(&format!("{e} (next try in {} s)", delay.as_secs()));
-                    } else {
-                        failed(&e);
-                    }
-                }
+                // A web source backs off itself (`Tries`) and reads Ok, with its trouble.
+                Ok(Err(e)) => failed(&e),
                 Err(_) => failed(PANICKED),
             }
             if let (false, Some(dark)) = (lit, policy.dark) {
@@ -697,17 +674,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("the condition never came true");
-    }
-
-    #[test]
-    fn backoff_doubles_and_is_capped() {
-        let s = Duration::from_secs;
-        assert_eq!(backoff_delay(s(1), 1), s(2));
-        assert_eq!(backoff_delay(s(1), 2), s(4));
-        assert_eq!(backoff_delay(s(1), 10), s(900)); // 1024 capped
-        assert_eq!(backoff_delay(s(1), 99), s(900));
-        assert_eq!(backoff_delay(s(60), 1), s(120));
-        assert_eq!(backoff_delay(s(1000), 1), s(1000)); // never below the period
     }
 
     #[tokio::test(start_paused = true)]
@@ -1023,42 +989,6 @@ mod tests {
                 "read5",
             ]
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failing_network_feed_backs_off() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let (log, on_error) = recorder();
-        let policy = Policy {
-            backoff: true,
-            ..always(1)
-        };
-        let set = FeedSet::new(vec![script("github", policy, |n| {
-            if n < 3 {
-                Err("503".into())
-            } else {
-                Ok(Some(map(json!({}))))
-            }
-        })]);
-        let t0 = Instant::now();
-        let task = tokio::spawn(set.run(welcome(), tx, on_error));
-        assert_eq!(kind(&rx.recv().await.unwrap()), "github");
-        let took = t0.elapsed();
-        assert!(
-            took >= Duration::from_secs(6) && took < Duration::from_secs(7),
-            "{took:?}"
-        );
-        let log = log.lock().unwrap().clone();
-        assert!(
-            log.contains(&"github: 503 (next try in 2 s)".to_string()),
-            "{log:?}"
-        );
-        assert!(
-            log.contains(&"github: 503 (next try in 4 s)".to_string()),
-            "{log:?}"
-        );
-        drop(rx);
-        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

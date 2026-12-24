@@ -35,12 +35,11 @@ use bureau_core::board_slots::{self, fit_printable};
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
 use bureau_core::text::printable;
-use bureau_core::throttle::WarnBudget;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::lenient::{self, Loose, Obj};
-use crate::web::{Clock, Method, Trouble, WebError, WebGet, WebReply, WebRequest};
+use crate::web::{Backoff, Clock, Failure, Method, Tries, WebError, WebGet, WebReply, WebRequest};
 
 pub mod repos;
 
@@ -387,12 +386,12 @@ struct Minutes {
 }
 
 struct Inner {
-    trouble: Trouble,
+    /// A refused token ends the calls until the companion restarts.
+    tries: Tries,
     cache: HashMap<String, Cached>,
-    /// The token was refused: no more calls until the companion restarts.
-    disabled: bool,
-    /// No calls before this `Clock::mono`.
-    held_until: f64,
+    /// The whole feed's: held by a rate limit, and nothing else (a failed part is asked again on
+    /// the next round; what was read is kept by `cache`).
+    gate: Backoff,
     /// The last message's pull requests: board id -> (configured repository, number). The URL is
     /// built from these when asked, never taken from GitHub.
     pr_urls: HashMap<String, (String, u64)>,
@@ -406,11 +405,14 @@ struct Inner {
 enum Fail {
     /// Not asked: the feed is off or held back by a rate limit.
     Skipped,
-    /// A 401.
-    Rejected,
-    /// Rate limited for this many seconds.
-    Limited(f64),
-    Other(String),
+    /// Asked, and this came of it (a 401 is a refusal, a rate limit a hold).
+    Failed(Failure),
+}
+
+impl From<Failure> for Fail {
+    fn from(f: Failure) -> Self {
+        Self::Failed(f)
+    }
 }
 
 pub struct Github {
@@ -424,7 +426,6 @@ pub struct Github {
     web: Arc<dyn WebGet>,
     clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
-    warn: WarnBudget,
 }
 
 /// `body` with every copy of `secret` replaced by `<token>`; the body itself when it has none.
@@ -472,15 +473,16 @@ impl Github {
             web,
             clock,
             inner: Mutex::new(Inner {
-                trouble: Trouble::new("the token was refused; off until the companion restarts"),
+                tries: Tries::new(
+                    "GitHub",
+                    "the token was refused; off until the companion restarts",
+                ),
                 cache: HashMap::new(),
-                disabled: false,
-                held_until: 0.0,
+                gate: Backoff::new(0.0, 0.0, 0.0),
                 pr_urls: HashMap::new(),
                 minutes_asked: None,
                 minutes: None,
             }),
-            warn: WarnBudget::default(),
         }
     }
 
@@ -505,7 +507,7 @@ impl Github {
     ) -> Result<(Value, Option<String>), Fail> {
         let held_etag = {
             let inner = self.inner();
-            if inner.disabled || self.clock.mono() < inner.held_until {
+            if !inner.tries.due(&inner.gate, self.clock.mono()) {
                 return Err(Fail::Skipped);
             }
             inner.cache.get(key).and_then(|c| c.etag.clone())
@@ -538,7 +540,7 @@ impl Github {
         let reply = self
             .web
             .call(&request)
-            .map_err(|e: WebError| Fail::Other(e.to_string()))?;
+            .map_err(|e: WebError| Failure::new(e.to_string()))?;
 
         // A 403 holds the whole feed only when it is a rate limit: exhausted quota or a
         // `retry-after` (`hold_for`), or a body that says "secondary rate limit". Otherwise it is
@@ -549,30 +551,31 @@ impl Github {
             (reply.status == 403 && says_secondary_limit(&reply.body)).then_some(DEFAULT_HOLD_S)
         });
         if let Some(wait) = wait {
-            let mut inner = self.inner();
-            inner.held_until = inner.held_until.max(self.clock.mono() + wait);
+            self.inner().gate.hold(self.clock.mono(), wait);
         }
         match reply.status {
             // The billing and account-type requests can be refused for this token alone (they need
             // a classic one); that hides the meter, not the tab.
-            401 if local401 => Err(Fail::Other("HTTP 401 (this token may not read it)".into())),
-            401 => Err(Fail::Rejected),
+            401 if local401 => Err(Failure::new("HTTP 401 (this token may not read it)").into()),
+            401 => Err(Failure::refused("HTTP 401").into()),
             304 => self
                 .inner()
                 .cache
                 .get(key)
                 .map(|c| (c.value.clone(), c.etag.clone()))
-                .ok_or_else(|| Fail::Other("GitHub sent 304 for something never asked".into())),
+                .ok_or_else(|| Failure::new("GitHub sent 304 for something never asked").into()),
             200..=299 => {
                 // A reply that echoes the token back (an error text, say) must not carry it into
                 // the log through what `parse` says about the reply.
                 let body = scrub(&reply.body, self.token.expose().as_bytes());
-                let value = parse(&body).map_err(Fail::Other)?;
+                let value = parse(&body).map_err(Failure::new)?;
                 Ok((value, reply.header("etag").map(str::to_owned)))
             }
-            429 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
-            403 if wait.is_some() => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
-            status => Err(Fail::Other(format!("HTTP {status}"))),
+            429 => Err(Failure::held("rate limited", wait.unwrap_or(DEFAULT_HOLD_S)).into()),
+            403 if wait.is_some() => {
+                Err(Failure::held("rate limited", wait.unwrap_or(DEFAULT_HOLD_S)).into())
+            }
+            status => Err(Failure::new(format!("HTTP {status}")).into()),
         }
     }
 
@@ -608,10 +611,16 @@ impl Github {
         {
             return Some(held);
         }
-        match self.fetch(local401, key, path, body, parse) {
-            Ok((value, etag)) => {
-                self.inner().trouble.worked(key);
-                self.inner().cache.insert(
+        let read = match self.fetch(local401, key, path, body, parse) {
+            Err(Fail::Skipped) => None,
+            Ok(read) => Some(Ok(read)),
+            Err(Fail::Failed(f)) if f.refused || f.hold.is_some() => Some(Err(f)),
+            Err(Fail::Failed(f)) => Some(Err(Failure::new(printable(&f.text, 80)).about(what))),
+        };
+        if let Some(read) = read {
+            let inner = &mut *self.inner();
+            if let Some((value, etag)) = inner.tries.settle(key, &mut inner.gate, now, read) {
+                inner.cache.insert(
                     key.to_owned(),
                     Cached {
                         value: value.clone(),
@@ -620,39 +629,6 @@ impl Github {
                     },
                 );
                 return Some(value);
-            }
-            Err(Fail::Skipped) => {}
-            Err(Fail::Rejected) => {
-                let mut inner = self.inner();
-                inner.trouble.refused();
-                if !inner.disabled {
-                    inner.disabled = true;
-                    tracing::warn!(
-                        "GitHub refused the token (HTTP 401); the GitHub tab stays off until the companion restarts"
-                    );
-                }
-            }
-            Err(Fail::Limited(wait)) => {
-                self.inner().trouble.failing(
-                    key,
-                    &format!("rate limited (next try in {} s)", wait as u64),
-                );
-                self.warn.warn_from(
-                    "GitHub",
-                    format_args!(
-                        "GitHub rate limit reached on {what}; not asking again for {}s",
-                        wait as u64
-                    ),
-                );
-            }
-            Err(Fail::Other(why)) => {
-                self.inner()
-                    .trouble
-                    .failing(key, &format!("{what}: {}", printable(&why, 80)));
-                self.warn.warn_from(
-                    "GitHub",
-                    format_args!("GitHub {what} failed: {}", printable(&why, 200)),
-                );
             }
         }
         self.inner()
@@ -664,7 +640,7 @@ impl Github {
 
     /// Why the last tries failed (what is shown is the last good value), when they did.
     pub fn trouble(&self) -> Option<String> {
-        self.inner().trouble.text()
+        self.inner().tries.text()
     }
 
     /// Blocking (network). The `github` payload; a part that fails is left out (once its last
@@ -913,7 +889,6 @@ impl Feed for GithubFeed {
         Policy {
             timeout: FEED_TIMEOUT,
             always: true,
-            backoff: true,
             internet: true,
             ..Policy::new(PERIOD)
         }

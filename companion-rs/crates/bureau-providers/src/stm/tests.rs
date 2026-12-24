@@ -4,6 +4,7 @@ use super::*;
 use crate::gtfs::{
     FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
 };
+use crate::web::WebError;
 use crate::web::fakes::{FakeClock, FakeWeb};
 use prost::Message;
 use serde_json::json;
