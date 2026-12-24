@@ -111,6 +111,10 @@ impl Backoff {
         self.next.is_none_or(|next| now >= next) && now >= self.held_until
     }
 
+    pub(crate) fn wait_seconds(&self, now: f64) -> f64 {
+        (self.next.unwrap_or(now).max(self.held_until) - now).max(0.0)
+    }
+
     /// The service asked for `secs` of quiet (a rate limit); returns how long is left of it.
     pub fn hold(&mut self, now: f64, secs: f64) -> f64 {
         self.held_until = self.held_until.max(now + secs.max(0.0));

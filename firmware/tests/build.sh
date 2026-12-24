@@ -64,9 +64,10 @@ gcc $FLAGS test_pending_save.c ../main/pending_save.c -o build/test_pending_save
 # The one saver of every Pending save: coalesced writes, retries, flushes, the flush before a restart
 # (main/saver.c over a clock and a task the test holds: stub_rtos/).
 gcc $FLAGS -Istub_rtos test_saver.c ../main/saver.c ../main/pending_save.c -o build/test_saver
-# The list in flash, written by the saver: unchanged lists, failed commits, edits during a write
-# (main/shop_store.c).
-gcc $FLAGS -Istub_rtos test_shop_store.c ../main/shop_store.c ../main/saver.c ../main/nvs_blob.c ../main/pending_save.c -o build/test_shop_store
+# Binding paired credentials to a certificate across interrupted writes and resets.
+gcc $FLAGS -Istub_rtos test_pair_store.c ../main/pair_store.c -o build/test_pair_store
+# Coalesced shopping writes and the restart check when either owner has no saver.
+gcc $FLAGS -Istub_rtos -I../sim/stub test_shop_store.c ../main/settings.c ../main/save_all.c ../main/shop_store.c ../main/saver.c ../main/nvs_blob.c ../main/pending_save.c -o build/test_shop_store
 # Home's board and the balanced grid (main/ui_layout.c: no LVGL).
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
 # Number settings read back from any firmware's saved blob (main/settings.h; sdkconfig from the sim).
@@ -156,6 +157,7 @@ build/test_perf
 build/test_shopping_cmd
 build/test_pending_save
 build/test_saver
+build/test_pair_store
 build/test_shop_store
 build/test_layout
 build/test_settings

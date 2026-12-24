@@ -12,8 +12,13 @@ enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS
 
 // All of these must be called with display_lock() held.
 void ui_init(void);
+// Drop the previous connection's actionable ids and pending answers, even on a quick reconnect.
+void ui_new_session(void);
+// Standalone boot screen when NVS cannot be mounted. No settings, pages or network. `erase` runs on
+// the UI task once the person confirmed it: it deletes everything saved and restarts.
+void ui_storage_error(void (*erase)(void));
 // Writes every edit still waiting (settings, the shopping list, the saved Wi-Fi networks, an
-// unpaired computer) to flash now: saver_flush_all() (saver.h). Every restart the firmware makes
+// unpaired computer) to flash now, including direct writes that failed. Every restart the firmware makes
 // itself calls it first. NULL: all saved; else what could not be ("the shopping list"); the Wi-Fi
 // networks and an unpaired computer only get one more try, logged. The caller holds the display
 // lock.
@@ -47,7 +52,7 @@ void ui_show_update(int percent);
 
 // "Allow?" before a firmware update: a full-screen question over everything. `computer` is who
 // asks; `version` the firmware it names ("" = unknown); `older` marks a deliberate downgrade;
-// `github` words it as an update found on GitHub ("Install" / "Not now"). It keeps the screen
+// the source header is self-reported and never presented as verified. It keeps the screen
 // awake, ignores Allow for a moment after it appears or after the screen wakes (the touch that
 // wakes it must not answer; the rules are oc_dialog_* in ota_consent.h), and goes away by itself when `still_open()` says the board stopped
 // asking. `answer(true|false)` runs on the UI task. NULL callbacks (the simulator) are skipped.
@@ -55,7 +60,7 @@ typedef struct {
     void (*answer)(bool allow);
     bool (*still_open)(void);
 } ui_update_ask_cb_t;
-void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb);
+void ui_update_ask(const char *computer, const char *version, bool older, const ui_update_ask_cb_t *cb);
 void ui_update_ask_hide(void);
 // Provided by the platform (display.c on the board): turns the screen's light on or off.
 void ui_platform_backlight(bool on);

@@ -32,7 +32,7 @@ void display_unlock(void);
 
 static hub_session_config_t s_cfg = {"", "", ""};  // until hub_session_init(): no token signs in
 static _Atomic int s_client = -1;   // the signed-in companion's socket; set by the web server task only
-static _Atomic uint32_t s_session;  // goes up each time s_client changes (same task)
+static _Atomic uint32_t s_session;  // goes up on sign-in or disconnect (same task)
 static _Atomic uint32_t s_dropped;  // the session whose data the board dropped, not yet told (0: none)
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; web server task only
 // The last one's name, kept when it goes: what the screen shows is its (web server task only).
@@ -147,15 +147,15 @@ static void send_error(int fd, const char *code) { send_error_by(fd, code, NULL)
 
 void hub_session_send_action(const char *kind, const char *id)
 {
+    // Under the display lock, the controls still belong to the last welcomed session.
+    // A replacement may already own the socket while waiting to reset those controls.
+    uint32_t session = s_welcomed;
+    int fd = s_client;
+    if (fd < 0 || session != s_session) return;
     cJSON *data;
     cJSON *msg = envelope("action", &data);
     cJSON_AddStringToObject(data, "kind", kind);
     cJSON_AddStringToObject(data, "id", id);
-    // Read here in the UI task, while the web server task may be changing them. Whatever
-    // pair comes out, hub_session_send_ok() checks it against the companion signed in when
-    // the frame is written.
-    uint32_t session = s_session;
-    int fd = s_client;
     send_to_companion(fd, session, msg);
 }
 
@@ -303,10 +303,10 @@ static void on_hello(int fd, int v, const cJSON *data)
         send_error_by(fd, "busy", s_client_computer);
         return;
     }
-    if (old != fd) {
-        s_client = fd;
-        s_session = s_session + 1;  // a new session: what is still queued for the last one is dropped
-    }
+    // A fresh hello can change credentials even on the same socket. Nothing queued or
+    // pressed before this sign-in belongs to the new session.
+    s_client = fd;
+    s_session = s_session + 1;
     s_last_rx_ms = hub_port_now_ms();
     if (old >= 0 && old != fd) send_error_by(old, "replaced", hello.computer);
     memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
@@ -329,6 +329,7 @@ static void on_hello(int fd, int v, const cJSON *data)
     memcpy(s_last_computer, hello.computer, sizeof(s_last_computer));
     s_had_computer = true;
     display_lock();
+    ui_new_session();
     if (other) ui_other_computer();
     ui_set_capabilities(caps);
     // `welcome` is built and queued under the same lock: see s_welcomed.

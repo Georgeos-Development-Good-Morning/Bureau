@@ -19,6 +19,7 @@
 static const char *TAG = "pair";
 
 // Guards the book: the UI task opens / closes codes, the web server task tries them.
+static StaticSemaphore_t s_lock_storage;
 static SemaphoreHandle_t s_lock;
 static pair_book_t s_book;
 
@@ -59,16 +60,26 @@ static void retry_soon(void)
     else saver_edited(s_saver);
 }
 
+void pair_retry_direct(void)
+{
+    if (s_saver >= 0) return;
+    lock();
+    if (pair_book_unsaved(&s_book) && !pair_book_flush(&s_book)) {
+        ESP_LOGE(TAG, "a removed computer is still in flash: the restart lets it back in");
+    }
+    unlock();
+}
+
 uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }
 
 void pair_init(void)
 {
-    s_lock = xSemaphoreCreateMutex();
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_storage);
     s_saver = saver_add("the paired computers", PAIR_RETRY_MS, false, false, write_removal, NULL);
     pair_list_t saved;
     nvs_handle_t h;
     bool read = false;
-    if (nvs_open("bureau", NVS_READONLY, &h) == ESP_OK) {
+    if (tls_identity_pairing_ready() && nvs_open("bureau", NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(saved);
         read = nvs_get_blob(h, "paired", &saved, &len) == ESP_OK && len == sizeof(saved);
         nvs_close(h);

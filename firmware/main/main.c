@@ -3,6 +3,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "hub_server.h"
 #include "net.h"
 #include "nvs_flash.h"
@@ -13,23 +14,38 @@
 #include "ui.h"
 #include "weather.h"
 
+// Only after "Erase saved data" was confirmed on the storage screen.
+static void erase_storage(void)
+{
+    esp_err_t err = nvs_flash_erase();
+    if (err != ESP_OK) ESP_LOGE("main", "could not erase storage (%s)", esp_err_to_name(err));
+    esp_restart();  // a failed erase shows the same screen again
+}
+
 void app_main(void)
 {
     ota_trial_begin();  // first: a new firmware that hangs while starting goes back by itself
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
+    if (err != ESP_OK) {
+        ESP_LOGE("main", "storage unavailable (%s), leaving flash intact", esp_err_to_name(err));
+        // No edits or saver tasks yet. Give a trial image back to the bootloader for rollback.
+        if (ota_firmware_on_trial()) esp_restart();
+        ESP_ERROR_CHECK(board_init());
+        ESP_ERROR_CHECK(display_start());
+        display_lock();
+        ui_storage_error(erase_storage);
+        display_unlock();
+        board_backlight(true);
+        return;
     }
-    ESP_ERROR_CHECK(err);
 
     ESP_ERROR_CHECK(board_init());
-    pair_init();  // paired computers, before the UI or the server ask about them
     // Wi-Fi first, so its internal-RAM buffers are allocated before the UI grows.
     net_start();
     // The board's TLS key, made on the first start: after Wi-Fi, whose radio makes the RNG truly
     // random (before it, esp_fill_random() is only pseudo-random). Before the web server.
     tls_identity_init();
+    pair_init();  // read credentials only after checking their identity
     ota_confirm_when_healthy();  // before the screen: it also restarts one that never gets going
     ESP_ERROR_CHECK(display_start());
 

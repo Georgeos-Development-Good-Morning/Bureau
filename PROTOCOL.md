@@ -1090,8 +1090,9 @@ requests need the `X-Bureau-Token` header and no `Origin`, exactly like `POST /u
    image's app description), `X-Bureau-Sha256` (64 hex digits, case-insensitive, binding
    approval to the exact bytes of the upload), `X-Bureau-Force: 1` (request downgrade
    approval, shown as OLDER),
-   `X-Bureau-Source: github` (found on GitHub Releases: the question reads "Update available ...
-   Install now?" with Install / Not now). The board shows a full-screen question and answers
+   `X-Bureau-Source: github` (optional, self-reported). The full-screen question shows the
+   requester, version when given, and the board's signature policy. The board makes no claim
+   about where the image came from and answers
    `200 {"id":"<16 hex>","state":"asking","wait_s":60}`. With Settings > Computer > "Confirm
    updates here" off, the board returns `"state":"allowed"` at once. An invalid version
    or SHA-256 header gets `400`. `409`: another question is open.

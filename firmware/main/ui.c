@@ -23,7 +23,6 @@
 #include "net.h"
 #include "ota_consent.h"
 #include "pair.h"
-#include "saver.h"
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
@@ -90,9 +89,6 @@ static void accent_retarget(bool animate);
 
 // A run of toggles is one write, made by the saver from a copy taken here (settings.h).
 void ui_settings_save_soon(void) { settings_save_soon(&g_ui.set); }
-
-// Every Pending save, through the one saver (saver.h).
-const char *ui_save_all(void) { return saver_flush_all(); }
 
 void ui_settings_changed(void)
 {
@@ -345,7 +341,7 @@ static lv_obj_t *s_ask, *s_ask_count, *s_ask_allow;
 static lv_timer_t *s_ask_timer;
 static oc_dialog_t s_ask_dlg;
 static char s_ask_computer[40], s_ask_version[40];
-static bool s_ask_older, s_ask_github;
+static bool s_ask_older;
 static ui_update_ask_cb_t s_ask_cb;
 
 static bool ask_visible(void) { return s_ask && !lv_obj_has_flag(s_ask, LV_OBJ_FLAG_HIDDEN); }
@@ -403,48 +399,41 @@ static void ask_build(void)
     lv_obj_center(col);
 
     char line[160];
-    const char *title = s_ask_github ? "Update available" : "Install new firmware?";
-    const char *ver = s_ask_version[0] ? s_ask_version : "";
-    if (s_ask_github) {
-        const char *warning = s_ask_older ? " This is an OLDER version." : "";
-        if (ver[0]) snprintf(line, sizeof(line), "Version v%s (from GitHub). Install now?%s", ver, warning);
-        else snprintf(line, sizeof(line), "A new version (from GitHub). Install now?%s", warning);
-    } else if (ver[0]) {
-        snprintf(line, sizeof(line), "Firmware v%s from %s.%s", ver, s_ask_computer[0] ? s_ask_computer : "a computer",
-                 s_ask_older ? " This is an OLDER version." : "");
-    } else {
-        snprintf(line, sizeof(line), "New firmware from %s.%s", s_ask_computer[0] ? s_ask_computer : "a computer",
-                 s_ask_older ? " This is an OLDER version." : "");
+    ui_label(col, FT.title, TK.text, "Install new firmware?");
+    if (s_ask_version[0]) {
+        snprintf(line, sizeof(line), "Version %s", s_ask_version);
+        lv_obj_t *version = ui_label(col, FT.body, TK.text, line);
+        lv_obj_set_width(version, LV_PCT(100));
+        lv_obj_set_style_text_align(version, LV_TEXT_ALIGN_CENTER, 0);
     }
-    lv_obj_t *t = ui_label(col, FT.title, TK.text, title);
-    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_t *b = ui_label(col, FT.body, TK.text2, line);
-    lv_obj_set_width(b, LV_PCT(100));
-    lv_obj_set_style_text_align(b, LV_TEXT_ALIGN_CENTER, 0);
-    if (s_ask_github && s_ask_computer[0]) {
-        snprintf(line, sizeof(line), "Asked by %s", s_ask_computer);
-        lv_obj_t *by = ui_label(col, FT.label, TK.text3, line);
-        lv_obj_set_style_text_align(by, LV_TEXT_ALIGN_CENTER, 0);
-    }
+    if (s_ask_older) ui_label(col, FT.body, TK.warn, "This is an OLDER version.");
+    snprintf(line, sizeof(line), "Sender identifies as %s", s_ask_computer);
+    lv_obj_t *by = ui_label(col, FT.label, TK.text2, s_ask_computer[0] ? line : "Sender name unavailable");
+    lv_obj_set_width(by, LV_PCT(100));
+    lv_obj_set_style_text_align(by, LV_TEXT_ALIGN_CENTER, 0);
+#ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
+    ui_label(col, FT.body, TK.text, "The board will check the firmware signature.");
+#else
+    ui_label(col, FT.body, TK.warn, "This board does not check firmware signatures.");
+#endif
     lv_obj_t *hint = ui_label(col, FT.label, TK.text3, "Restarts when done. No answer within a minute counts as Deny.");
     lv_obj_set_width(hint, LV_PCT(100));
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
 
     lv_obj_t *row = ui_hbox(col, UI_SP_L);
     lv_obj_set_style_pad_top(row, UI_SP_L, 0);
-    lv_obj_t *deny = ui_button(row, s_ask_github ? "Not now" : "Deny", UI_BTN_SECONDARY, ask_deny_cb, NULL);
+    lv_obj_t *deny = ui_button(row, "Deny", UI_BTN_SECONDARY, ask_deny_cb, NULL);
     lv_obj_set_width(deny, 200);
-    s_ask_allow = ui_button(row, s_ask_github ? "Install" : "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
+    s_ask_allow = ui_button(row, "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
     lv_obj_set_width(s_ask_allow, 200);
     ui_press_guard(s_ask_allow, &s_ask_dlg.press, OC_ARM_MS);  // the touch that raised or woke it is no answer
 }
 
-void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb)
+void ui_update_ask(const char *computer, const char *version, bool older, const ui_update_ask_cb_t *cb)
 {
     snprintf(s_ask_computer, sizeof(s_ask_computer), "%s", computer ? computer : "");
     snprintf(s_ask_version, sizeof(s_ask_version), "%s", version ? version : "");
     s_ask_older = older;
-    s_ask_github = github;
     memset(&s_ask_cb, 0, sizeof(s_ask_cb));
     if (cb) s_ask_cb = *cb;
     ui_update_ask_hide();
@@ -628,6 +617,42 @@ void ui_rebuild(void)
 }
 
 // ---- public API ---------------------------------------------------------------------------
+static void (*s_storage_erase)(void);
+
+static void storage_erase_ok(void *user)
+{
+    (void)user;
+    if (s_storage_erase) s_storage_erase();
+}
+
+static void storage_erase_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_dialog("Erase saved data?",
+              "Wi-Fi, paired computers, settings and the shopping list are deleted. "
+              "The board restarts and is set up again.",
+              "Erase", "Cancel", storage_erase_ok, NULL);
+}
+
+void ui_storage_error(void (*erase)(void))
+{
+    s_storage_erase = erase;
+    ui_theme_init(UI_THEME_MIDNIGHT);
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_set_style_bg_color(screen, UI_HEX(TK.bg), 0);
+    lv_obj_t *col = ui_vbox(screen, UI_SP_L);
+    lv_obj_set_width(col, 680);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_center(col);
+    ui_label(col, FT.title, TK.warn, "Storage unavailable");
+    ui_label(col, FT.body, TK.text, "Bureau stopped to protect your saved data.");
+    ui_label(col, FT.body, TK.text2, "Restart the board first. After going back to older firmware,");
+    ui_label(col, FT.body, TK.text2, "install the newer one again over USB.");
+    ui_label(col, FT.body, TK.text2, "If this screen still returns, erase the saved data.");
+    lv_obj_t *erase_btn = ui_button(col, "Erase saved data", UI_BTN_SECONDARY, storage_erase_cb, NULL);
+    lv_obj_set_width(erase_btn, 260);
+}
+
 void ui_init(void)
 {
     settings_load(&g_ui.set);

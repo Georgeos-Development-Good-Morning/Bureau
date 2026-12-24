@@ -111,7 +111,7 @@ int tls_identity_make(const char *hostname, uint8_t *key, size_t key_cap, size_t
 #include "esp_log.h"
 #include "hub_proto.h"
 #include "hub_server.h"
-#include "pair.h"
+#include "pair_store.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -124,31 +124,35 @@ static size_t s_key_len, s_crt_len;
 static char s_fp[TLS_FP_TEXT_LEN];
 static bool s_persisted;
 
-static bool load(void)
+typedef enum { ID_MISSING, ID_LOADED, ID_UNREADABLE } identity_load_t;
+
+static identity_load_t load(void)
 {
     nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READONLY, &h) != ESP_OK) return false;
+    esp_err_t opened = nvs_open("bureau", NVS_READONLY, &h);
+    if (opened == ESP_ERR_NVS_NOT_FOUND) return ID_MISSING;
+    if (opened != ESP_OK) return ID_UNREADABLE;
     size_t kl = sizeof(s_key), cl = sizeof(s_crt);
-    bool ok = nvs_get_blob(h, "tls_key", s_key, &kl) == ESP_OK && nvs_get_blob(h, "tls_crt", s_crt, &cl) == ESP_OK &&
-              kl > 0 && cl > 0;
+    esp_err_t key = nvs_get_blob(h, "tls_key", s_key, &kl);
+    esp_err_t cert = nvs_get_blob(h, "tls_crt", s_crt, &cl);
     nvs_close(h);
-    if (!ok) return false;
-    // Only use what still parses as a matching pair: a damaged blob means a new identity.
+    if ((key != ESP_OK && key != ESP_ERR_NVS_NOT_FOUND) ||
+        (cert != ESP_OK && cert != ESP_ERR_NVS_NOT_FOUND)) return ID_UNREADABLE;
+    if (key != ESP_OK || cert != ESP_OK) return ID_MISSING;
+    if (!kl || !cl) return ID_UNREADABLE;
+    // A read or parsing failure can be transient. Keep the identity and its pairings on flash.
     mbedtls_pk_context pk;
     mbedtls_x509_crt crt;
     mbedtls_pk_init(&pk);
     mbedtls_x509_crt_init(&crt);
-    ok = mbedtls_pk_parse_key(&pk, s_key, kl, NULL, 0) == 0 && mbedtls_x509_crt_parse_der(&crt, s_crt, cl) == 0 &&
-         mbedtls_pk_check_pair(&crt.pk, &pk) == 0;
+    bool ok = mbedtls_pk_parse_key(&pk, s_key, kl, NULL, 0) == 0 &&
+              mbedtls_x509_crt_parse_der(&crt, s_crt, cl) == 0 && mbedtls_pk_check_pair(&crt.pk, &pk) == 0;
     mbedtls_x509_crt_free(&crt);
     mbedtls_pk_free(&pk);
-    if (!ok) {
-        ESP_LOGW(TAG, "saved identity doesn't parse: making a new one");
-        return false;
-    }
+    if (!ok) return ID_UNREADABLE;
     s_key_len = kl;
     s_crt_len = cl;
-    return true;
+    return ID_LOADED;
 }
 
 // Written once per identity: at the first start, or after tls_identity_renew() and its restart.
@@ -164,8 +168,14 @@ static bool save(void)
 
 bool tls_identity_init(void)
 {
-    s_persisted = load();
-    if (!s_persisted) {
+    identity_load_t state = load();
+    if (state == ID_UNREADABLE) {
+        hub_memzero(s_key, sizeof(s_key));
+        ESP_LOGE(TAG, "cannot read saved identity: restart or use New identity in Settings");
+        return false;
+    }
+    bool loaded = state == ID_LOADED;
+    if (!loaded) {
         hub_memzero(s_key, sizeof(s_key));
         int64_t t0 = esp_timer_get_time();
         int ret = tls_identity_make(CONFIG_BUREAU_HOSTNAME, s_key, sizeof(s_key), &s_key_len, s_crt, sizeof(s_crt),
@@ -178,11 +188,11 @@ bool tls_identity_init(void)
         }
         ESP_LOGI(TAG, "new identity in %lld ms (key %u B, certificate %u B)", (esp_timer_get_time() - t0) / 1000,
                  (unsigned)s_key_len, (unsigned)s_crt_len);
-        s_persisted = save();
-        if (!s_persisted) ESP_LOGE(TAG, "identity not saved: pairing disabled");
     }
     uint8_t sum[32];
     if (tls_sha256(s_crt, s_crt_len, sum) == 0) {
+        s_persisted = pair_store_adopt(sum, loaded, save);
+        if (!s_persisted) ESP_LOGE(TAG, "could not bind saved credentials to identity: pairing disabled");
         tls_fingerprint_text(sum, s_fp);
         ESP_LOGI(TAG, "certificate fingerprint %s", s_fp);   // public, like the certificate itself
     } else {
@@ -212,22 +222,10 @@ bool tls_identity_pairing_ready(void)
 
 bool tls_identity_renew(void)
 {
-    // The saved identity goes first: if it can't be erased, the paired computers are kept (they
-    // still trust the certificate being served) rather than left unpaired with the old one.
-    // If the erase works but forgetting them can't be saved, false: they are denied all the same,
-    // pair.c goes on trying to save that, and pairing stays off until a restart.
-    nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) return false;  // nothing changed
-    esp_err_t key = nvs_erase_key(h, "tls_key");
-    esp_err_t crt = nvs_erase_key(h, "tls_crt");
-    bool erased = (key == ESP_OK || key == ESP_ERR_NVS_NOT_FOUND) &&
-                  (crt == ESP_OK || crt == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    // From here what is saved may no longer be what is served (half erased, or gone): no new
-    // pairing until the restart makes and saves a new identity.
+    // pair_attempt checks this under the same lock that forgets the computers.
     __atomic_store_n(&s_persisted, false, __ATOMIC_RELEASE);
-    bool forgotten = erased && pair_forget_all();
+    bool renewed = pair_store_renew();
     hub_server_revalidate();
-    return forgotten;
+    return renewed;
 }
 #endif

@@ -13,6 +13,7 @@
 #include "hub_session.h"
 #include "pair.h"
 #include "ui.h"
+#include "ui_held.h"
 #include "ui_model.h"
 
 static int checks;
@@ -127,10 +128,15 @@ static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
 static uint32_t s_caps;
 static bool s_unlocked_ui_call;
 static int s_other_computer;
+static bool s_tap_before_lock;
 static bool s_sleeps_before_lock;  // the UI task had the display lock and put the screen to sleep
 void display_lock(void)
 {
     s_lock++;
+    if (s_tap_before_lock) {
+        s_tap_before_lock = false;
+        hub_session_send_action("shortcut", "editor");
+    }
     if (!s_sleeps_before_lock) return;
     s_sleeps_before_lock = false;
     hub_session_set_screen(false);
@@ -536,6 +542,10 @@ static void test_queued_sends_go_only_to_their_session(void)
     run();                                      // ...which was replaced before it was written
     CHECK(s_n_got[5] == 2 && got_error(5, 1, "replaced"));
     CHECK(s_n_got[6] == 1 && strcmp(type_of(6, 0), "welcome") == 0);
+    // Re-authentication on a live socket is also a new session.
+    hub_session_send_action("shortcut", "editor");
+    hello_as(6, "secret-token", "laptop", false);
+    CHECK(s_n_got[6] == 2 && strcmp(type_of(6, 1), "welcome") == 0);
 }
 
 // ---- frames ---------------------------------------------------------------------------------
@@ -752,11 +762,26 @@ static void test_another_computers_data_goes(void)
     s_other_computer = 0;
     hello_as(5, "secret-token", "desk", false);
     CHECK(s_other_computer == 0);  // the first since the start: nothing is shown
+    const ui_shortcut_t key = {.id = "editor"};
+    ui_held_t held;
+    display_lock();
+    ui_set_shortcuts(&key, 1);
+    UI_HOLD_AT(&held, g_ui.shortcuts, g_ui.n_shortcuts, 0);
+    display_unlock();
     sock_close(5);
+    CHECK(g_ui.n_shortcuts == 1);  // still visible offline
     sock_reopen(5);
+    s_tap_before_lock = true;
     hello_as(5, "secret-token", "desk", false);
+    CHECK(s_n_got[5] == 1 && strcmp(type_of(5, 0), "welcome") == 0);
+    CHECK(g_ui.n_shortcuts == 0);
+    display_lock();
+    ui_set_shortcuts(&key, 1);
+    CHECK(UI_HELD_IN(&held, g_ui.shortcuts, g_ui.n_shortcuts) == -1);
+    display_unlock();
     CHECK(s_other_computer == 0);
     hello_as(6, "secret-token", "laptop", false);
+    CHECK(g_ui.n_shortcuts == 0);
     CHECK(s_other_computer == 1);
     sock_close(6);
     sock_reopen(5);

@@ -1,5 +1,5 @@
-//! Folders and files only the current user may use: the staging folder of a self-update and the
-//! publisher's private key.
+//! Folders and files only the current user may use: config.toml and every other file
+//! `atomic::write` replaces, the staging folder of a self-update and the publisher's private key.
 //!
 //! On unix that is mode 0700 / 0600. On Windows it is an explicit, protected DACL with one
 //! entry, the current user's SID with full control: the folder's parent's entries are not
@@ -91,24 +91,24 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A new, empty file only this user can use (0600; on Windows a protected owner-only DACL, set
-/// while the file is still empty), opened for writing. Fails if `path` exists.
+/// A new, empty file only this user can use (0600; on Windows made with a protected owner-only
+/// DACL, so nobody can open it before it is private), opened for writing. Fails if `path` exists.
 pub fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(path)?;
     #[cfg(windows)]
-    if let Err(e) = win::restrict_to_owner(path, false) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(e);
+    {
+        win::create_owner_only_file(path)
     }
-    Ok(file)
+    #[cfg(not(windows))]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
 }
 
 /// True when only the owner can use `path`: no group or other bits (unix), or a protected DACL
@@ -183,7 +183,7 @@ mod win {
     use std::io;
     use std::path::{Path, PathBuf};
 
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
         GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
@@ -193,7 +193,11 @@ mod win {
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
         GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-        TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+        SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
     };
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -268,50 +272,91 @@ mod win {
         s
     }
 
-    pub fn restrict_to_owner(path: &Path, container: bool) -> io::Result<()> {
-        let sddl = super::owner_only_sddl(&user_sid_string()?, container);
-        let sddl = wide(std::ffi::OsStr::new(&sddl));
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `sddl` is NUL-terminated; `sd` is freed with LocalFree below.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(sddl.as_ptr()),
-                SDDL_REVISION_1,
-                &mut sd,
+    /// The owner-only security descriptor, freed on drop.
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+    impl OwnerOnly {
+        fn new(container: bool) -> io::Result<Self> {
+            let sddl = super::owner_only_sddl(&user_sid_string()?, container);
+            let sddl = wide(std::ffi::OsStr::new(&sddl));
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            // SAFETY: `sddl` is NUL-terminated; `sd` is freed by Drop.
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    None,
+                )
+            }
+            .map_err(other)?;
+            Ok(Self(sd))
+        }
+    }
+
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+            unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+        }
+    }
+
+    /// A new file, opened for writing and shared as `std::fs` does, that has the owner-only DACL
+    /// from the start.
+    pub fn create_owner_only_file(path: &Path) -> io::Result<std::fs::File> {
+        use std::os::windows::io::FromRawHandle;
+        let sd = OwnerOnly::new(false)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0.0,
+            bInheritHandle: BOOL(0),
+        };
+        let p = wide(path.as_os_str());
+        // SAFETY: `p` is NUL-terminated; `attributes` and the descriptor in it outlive the call.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(p.as_ptr()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                Some(&attributes),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
                 None,
             )
         }
-        .map_err(other)?;
-        let result = (|| {
-            let (mut present, mut defaulted) = (BOOL(0), BOOL(0));
-            let mut dacl: *mut ACL = std::ptr::null_mut();
-            // SAFETY: `sd` is the valid descriptor made above.
-            unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) }
-                .map_err(other)?;
-            if !present.as_bool() || dacl.is_null() {
-                return Err(other("the owner-only descriptor has no DACL"));
-            }
-            let p = wide(path.as_os_str());
-            // SAFETY: `p` is NUL-terminated and `dacl` points into `sd`, alive until LocalFree.
-            let err = unsafe {
-                SetNamedSecurityInfoW(
-                    PCWSTR(p.as_ptr()),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    None,
-                    None,
-                    Some(dacl),
-                    None,
-                )
-            };
-            if err.0 != 0 {
-                return Err(io::Error::from_raw_os_error(err.0 as i32));
-            }
-            Ok(())
-        })();
-        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
-        unsafe { LocalFree(Some(HLOCAL(sd.0))) };
-        result
+        // The Win32 code in the HRESULT, so callers can tell "already exists".
+        .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
+        // SAFETY: a file handle just opened, owned by nobody else.
+        Ok(unsafe { std::fs::File::from_raw_handle(handle.0) })
+    }
+
+    pub fn restrict_to_owner(path: &Path, container: bool) -> io::Result<()> {
+        let sd = OwnerOnly::new(container)?;
+        let (mut present, mut defaulted) = (BOOL(0), BOOL(0));
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: `sd` holds the valid descriptor made above.
+        unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) }
+            .map_err(other)?;
+        if !present.as_bool() || dacl.is_null() {
+            return Err(other("the owner-only descriptor has no DACL"));
+        }
+        let p = wide(path.as_os_str());
+        // SAFETY: `p` is NUL-terminated and `dacl` points into `sd`, alive until it is dropped.
+        let err = unsafe {
+            SetNamedSecurityInfoW(
+                PCWSTR(p.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(dacl),
+                None,
+            )
+        };
+        if err.0 != 0 {
+            return Err(io::Error::from_raw_os_error(err.0 as i32));
+        }
+        Ok(())
     }
 
     /// One allow entry for the current user; with `require_protected` also a DACL that inherits
@@ -559,7 +604,8 @@ mod tests {
         let f = root.path().join("key");
         drop(create_private_file(&f).unwrap());
         assert!(is_owner_only(&f).unwrap());
-        assert!(create_private_file(&f).is_err(), "never overwritten");
+        let e = create_private_file(&f).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "never overwritten");
     }
 
     #[cfg(windows)]

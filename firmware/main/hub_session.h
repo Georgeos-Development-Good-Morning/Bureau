@@ -33,7 +33,7 @@ void hub_session_init(const hub_session_config_t *cfg);
 // ---- for the UI: safe from any task ---------------------------------------------------------
 // True while a signed-in companion has sent something in the last 5 s.
 bool hub_session_online(void);
-// Which session is signed in (it goes up whenever the signed-in socket changes; 0 before the first).
+// Which session is signed in (it goes up on sign-in or disconnect, 0 before the first).
 // A new session starts from nothing on both sides.
 uint32_t hub_session_number(void);
 // The board went offline and dropped what the computer told it, and `session` is what

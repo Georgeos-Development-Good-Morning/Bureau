@@ -33,6 +33,7 @@ static bool write_settings(void *ctx);
 static SemaphoreHandle_t s_copy_lock;  // s_copy: the UI task copies in, the saver's write copies out
 static settings_t s_copy;              // the settings as last changed
 static int s_saver = -1;
+static bool s_direct_pending;
 
 void settings_load(settings_t *s)
 {
@@ -66,7 +67,7 @@ void settings_load(settings_t *s)
     nvs_close(h);
 }
 
-// Only the saver's write calls it (its write lock held), so the saved copies above have one writer.
+// One writer, either the saver under its write lock or the UI when registration failed.
 static bool settings_save(const settings_t *s)
 {
     uint64_t bits = settings_pack(s);
@@ -116,11 +117,18 @@ static bool write_settings(void *ctx)
 void settings_save_soon(const settings_t *s)
 {
     if (s_saver < 0) {  // no saver: written now
-        settings_save(s);
+        s_copy = *s;
+        s_direct_pending = !settings_save(&s_copy);
         return;
     }
     xSemaphoreTake(s_copy_lock, portMAX_DELAY);
     s_copy = *s;
     xSemaphoreGive(s_copy_lock);
     if (!saver_edited(s_saver)) saver_flush(s_saver);  // no saver task: written now, as with no saver
+}
+
+bool settings_retry_direct(void)
+{
+    if (s_direct_pending) s_direct_pending = !settings_save(&s_copy);
+    return !s_direct_pending;
 }

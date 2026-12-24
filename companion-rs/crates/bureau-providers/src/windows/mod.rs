@@ -208,7 +208,7 @@ pub fn late_sources() -> LateSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bureau_core::feed::Feed;
+    use bureau_core::feed::{Feed, Round};
 
     #[test]
     fn reads_cpu_and_ram() {
@@ -239,9 +239,9 @@ mod tests {
     #[test]
     fn every_source_gives_a_valid_payload_on_this_pc() {
         let mut feed = crate::StatsFeed::new(sources());
-        let _ = feed.read();
+        let _ = feed.round(&Round::default());
         std::thread::sleep(std::time::Duration::from_millis(1000));
-        let data = feed.read().unwrap().unwrap();
+        let data = feed.round(&Round::default()).unwrap().message.unwrap();
         eprintln!("{}", serde_json::Value::Object(data.clone()));
         crate::stats::tests::assert_valid(&data);
         assert!(data.contains_key("cpu") && data.contains_key("ram") && data.contains_key("disk"));

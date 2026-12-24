@@ -6,12 +6,17 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "ui_types.h"
 
 typedef struct {
     char id[UI_ACT_ID_LEN];  // "": nothing held
+    uint32_t session;
 } ui_held_t;
+
+// A new connection can reuse any of the last computer's ids. Called under the display lock.
+void ui_held_new_session(void);
 
 // The finger went down on the item `id`; NULL or "" (an item without one, no item there): nothing.
 void ui_hold(ui_held_t *h, const char *id);

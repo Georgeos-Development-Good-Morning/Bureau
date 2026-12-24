@@ -128,6 +128,28 @@ the board. Behaviour is meant to be as it was, but for the command names.
 - One keyed map (`per_key.rs`) under the feeds' and the lights' turns; `Lyrics::look` is one question instead of two.
 - PROTOCOL.md says what a reinstalled version comes to and what a countdown's `date` is for.
 
+## Fixes from the security and reliability review (2026-12-24)
+
+Not flashed, no real Windows install. Checked with host tests, the simulator, an ESP-IDF build and the
+real setup under Wine (a locked app, a staged program lost, a full disk, an interrupted setup).
+
+1. **config.toml stays private on Windows** (`atomic.rs`, `private.rs`): each save made a file with the
+   folder's permissions. Files `atomic::write` replaces are now created with the owner-only DACL.
+2. **A new identity can't bring back old pairings** (`pair_store.c`, `tls_identity.c`): see
+   [SECURITY.md](SECURITY.md). Firmware older than this doesn't know the binding: an identity it renews
+   makes the next upgrade forget the computers paired since.
+3. **Storage that won't mount is not erased by itself** (`main.c`): a trial image rolls back, any other
+   shows a screen with "Erase saved data", which asks first.
+4. **A press belongs to the computer it began with** (`ui_new_session`): held items and answers still
+   awaited are dropped at each sign-in, so it can't start the same id on another computer.
+5. **The update question claims no origin** (`ui.c`): it shows the name the sender gives, as such, and
+   whether this build checks signatures. `X-Bureau-Source` is ignored.
+6. **The setup replaces all files or none** (`installer/replace_file.nsh`).
+7. **A failed save is reported with no saver too** (`save_all.c`): the direct writes are tried again
+   before a restart, which is refused when settings or the shopping list still can't be saved.
+8. **Calendar retries happen when they say** (`countdowns.rs`): the next reading follows the earliest one
+   due, not always ten minutes.
+
 ## Fixes from the whole-repository review (2026-12-22)
 
 Bugs older than pass 6, on top of it. Host tests, the simulator, ESP-IDF builds and CI's Windows runner;
@@ -137,7 +159,8 @@ nothing here has met the board or a person's own Windows.
 
 - **`bureau-cli self-update` could not replace itself.** It waits for the setup, which can't overwrite a
   running program: exit 6 every time. A program in use is now moved aside (`<name>.<n>.old`) and
-  the new one written in its place; the next setup or the uninstaller deletes it. The fix is in
+  the new one put in its place; the next setup or the uninstaller deletes it (all files together
+  since 2026-12-24, below). The fix is in
   the setup, so an installed 0.4.x can update itself to the first release that has it. CI's Windows job installs, updates from the
   installed program and uninstalls with the real setup (`installer/test/run.ps1`).
 - **Uninstalling takes Bureau out of Claude Code's and omp's settings**, whose hooks would otherwise call a
@@ -720,7 +743,8 @@ reconnected 10 s after a restart. The other checks under "Board tests owed" are 
    has no name there and is not read.
 3. **Installer: locked files** (`installer/replace_file.nsh`): Claude Code's hooks keep
    `bureau-cli.exe` running, and a silent install (self-update too) skipped it without a word, leaving
-   the old one. Program files are now retried for about 10 s, `bureau-cli.exe` first; still locked:
+   the old one. Program files are retried for about 10 s (since 2026-12-24 as one set, put back
+   whole when one fails); still locked:
    exit 6, and an update starts the installed app again. Run on the owner's PC with the
    real setup (`/S /UPDATE=1`): file locked for 5 s, it waited and installed (exit 0); locked past
    the limit, exit 6 after 12.5 s and Bureau started again.
@@ -794,7 +818,9 @@ Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0), 
 2. **Shopping list saved before a restart**: `shop_store_flush()` (`shopping.h`, `shopping_web.c`) writes a save still held back (~3 s); the update (`ota.c`) and "Make new identity" (`ui_settings.c`) call it beside `ui_settings_flush()`. The save task now writes under its lock (no race with a flush; its 1.9 KB static copy is gone). Not host-testable (NVS, FreeRTOS); the sim stubs it.
 3. **Media text cut at a character** (`ui_model.c` `ui_set_media`): `hub_utf8_copy` into the model's 96 B, not `snprintf`. `g_ui` is in internal RAM, so the buffer stays 96 and the companion's `MEDIA_TEXT` is now 95 (was the parser's 159). `media/full-slots.json` checked by `test_fixtures.c` and `tests/board_slots.rs`; a cut-inside-"é" test in `test_model.c`. (`test_actions` and `test_agents` now link `hub_proto.c`.)
 4. **`httpd_stack_free` from the right task** (`hub_server.c` `diag_timer_cb`): `diag_work` runs on the server owning the signed-in client's socket (HTTPS for a paired companion), as `hub_server_revalidate` does. Needs a board to see.
-5. **New identity: erase first** (`tls_identity.c` `tls_identity_renew`): the saved key and certificate are erased before the paired computers are forgotten; if the erase fails, pairings are kept, pairing is off until a restart, and the toast says "Couldn't make a new identity. Restart the board and try again." Not host-testable (NVS).
+5. **New identity** (revised 2026-12-24). The board saves the revocation of every paired
+   computer before erasing its key. The saved list is bound to the full certificate fingerprint.
+   Storage failure and recovery are covered by `firmware/tests/test_pair_store.c`.
 6. **Settings saves coalesced** (`ui.c`, `ui_settings.c`): sliders, minute choices, the theme and do not disturb call `ui_settings_save_soon()` (the switches' 2 s delay) instead of saving on every release; `ui_settings_save_now()` is gone; restarts still call `ui_settings_flush()`.
 7. **JSON depth never below 0** (`hub_proto.c` `hub_json_depth_ok`): a close with nothing open refuses the frame (`]]]][[[[…` hid four levels). Tests in `test_hub.c`.
 8. **Theme tokens** (`ui_theme.h/.c`): `UI_R_THUMB`, `UI_R_ART`, `UI_RING_W`/`UI_RING_PAD`, `UI_DUR_TOGGLE`, `UI_DUR_REVEAL`, `UI_DUR_DOTS`/`UI_DUR_DOTS_STEP`, and per theme `toggle_off`, `slider_off`, `knob`, `knob_line` (Frost's literals in `ui_comp.c`). Used in `ui_home.c`, `ui_music.c`, `ui_github.c`, `ui_lights.c`, `ui_claude.c`, `ui_comp.c`. Same values: renders byte-identical. Still literal, not in the review's list: pulse periods in `ui_agenda.c` (600) and `ui_github.c` (700), `ui_lights.c` 120 ms stagger, `ui_music.c` 220/420 ms, the setup cursor's 500 ms, the transit chip's radius 8 on Home.

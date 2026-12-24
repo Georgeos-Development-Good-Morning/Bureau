@@ -1,60 +1,195 @@
-; ${ReplaceFile}: writes one program file, moving a copy that is running out of the way.
-;
-; Claude Code's hooks and status line run bureau-cli.exe on every prompt and tool call, and
-; `bureau-cli self-update` waits for this very installer. Windows won't let a running program be
-; overwritten or deleted, but it can be renamed: it runs on under its new name
-; (<file>.<n>.old), and the new file takes its place. The renamed copy is deleted by the next
-; install or by the uninstaller (${DeleteOld}); until then it only takes up room.
-;
-; A plain `File` in a silent install skips a locked file and says nothing, which left the old
-; bureau-cli.exe beside a new Bureau.exe. Here a file that can be neither written nor renamed (a
-; scanner reading it) is tried again for about 10 seconds; if it never opens, REPLACE_FAILED (a
-; macro the including script defines, given the file's path) decides what to do.
-; Uses $R8 and $R9. Needs LogicLib.nsh.
-
+; Stage a complete update on the destination volume. Hold every original until every
+; replacement is in place. Windows permits renaming a running CLI even during self-update.
+; Uses LogicLib.nsh, $R8, $R9 and the variables below.
 !define REPLACE_TRIES 40
 !define REPLACE_WAIT_MS 250
-!define REPLACE_OLD_MAX 9 ; copies moved aside and still running, at most
+!define REPLACE_OLD_MAX 9
 
-!macro ReplaceFile SRC DST
-  StrCpy $R8 0
-  SetOverwrite try ; a file that can't be opened sets the error flag
-  ${Do}
-    ClearErrors
-    File "/oname=${DST}" "${SRC}"
-    ${IfNot} ${Errors}
-      ${ExitDo}
-    ${EndIf}
-    ; The first name that is free, or whose program has ended.
+Var Batch
+Var FailedFile
+Var RecoveryFailed
+Var PrevCli
+Var PrevApp
+!if /FileExists "${STAGE}\WebView2Loader.dll"
+  !define HAS_LOADER
+  Var PrevLoader
+!endif
+Var PrevMarker
+Var PrevUninstaller
+
+; Limit cleanup to the numbered copies this installer creates.
+!macro DeleteOld DST
+  ${For} $R9 1 ${REPLACE_OLD_MAX}
+    Delete "${DST}.$R9.old"
+  ${Next}
+!macroend
+!define DeleteOld '!insertmacro DeleteOld'
+
+!macro StageFile NAME
+  StrCpy $FailedFile "$INSTDIR\${NAME}"
+  ClearErrors
+  File "/oname=$Batch\${NAME}" "${STAGE}\${NAME}"
+  IfErrors stage_failed
+!macroend
+
+; PREV remains empty until the original has been moved, or a new file has been installed.
+!macro ReserveFile NAME PREV
+  StrCpy $FailedFile "$INSTDIR\${NAME}"
+  ; A directory with this name is never an installed file.
+  IfFileExists "$FailedFile\*.*" rollback
+  ${If} ${FileExists} "$FailedFile"
     ${For} $R9 1 ${REPLACE_OLD_MAX}
-      Delete "${DST}.$R9.old"
-      ${IfNot} ${FileExists} "${DST}.$R9.old"
+      ${IfNot} ${FileExists} "$FailedFile.$R9.old"
         ${ExitFor}
       ${EndIf}
     ${Next}
-    ClearErrors
-    Rename "${DST}" "${DST}.$R9.old"
-    ${IfNot} ${Errors}
-      File "/oname=${DST}" "${SRC}"
+    ${If} $R9 > ${REPLACE_OLD_MAX}
+      Goto rollback
+    ${EndIf}
+    StrCpy $R8 0
+    ${Do}
+      ClearErrors
+      Rename "$FailedFile" "$FailedFile.$R9.old"
       ${IfNot} ${Errors}
+        StrCpy ${PREV} "$FailedFile.$R9.old"
         ${ExitDo}
       ${EndIf}
-      ; Still not written: the old program goes back where it was.
-      Delete "${DST}"
-      Rename "${DST}.$R9.old" "${DST}"
-    ${EndIf}
-    IntOp $R8 $R8 + 1
-    ${If} $R8 >= ${REPLACE_TRIES}
-      !insertmacro REPLACE_FAILED "${DST}"
-    ${EndIf}
-    Sleep ${REPLACE_WAIT_MS}
-  ${Loop}
-  SetOverwrite on
+      IntOp $R8 $R8 + 1
+      ${If} $R8 >= ${REPLACE_TRIES}
+        Goto rollback
+      ${EndIf}
+      Sleep ${REPLACE_WAIT_MS}
+    ${Loop}
+  ${EndIf}
 !macroend
-!define ReplaceFile '!insertmacro ReplaceFile'
 
-; ${DeleteOld}: deletes the copies an update moved aside, except one that is still running.
-!macro DeleteOld DST
-  Delete "${DST}.*.old"
+!macro PublishFile NAME PREV
+  StrCpy $FailedFile "$INSTDIR\${NAME}"
+  ClearErrors
+  Rename "$Batch\${NAME}" "$FailedFile"
+  IfErrors rollback
+  ${If} ${PREV} == ""
+    StrCpy ${PREV} "new"
+  ${EndIf}
 !macroend
-!define DeleteOld '!insertmacro DeleteOld'
+
+; Move a published file back out, then restore the original. A new file that is in neither place
+; (an antivirus took it) must not keep the original from coming back. If Windows refuses the restore,
+; keep the backup and do not launch a partial installation.
+!macro RestoreFile NAME PREV
+  ${If} ${PREV} != ""
+    StrCpy $R8 0
+    ${Do}
+      ClearErrors
+      ${If} ${FileExists} "$INSTDIR\${NAME}"
+        Rename "$INSTDIR\${NAME}" "$Batch\${NAME}"
+      ${EndIf}
+      ${IfNot} ${Errors}
+        ${If} ${PREV} != "new"
+          Rename "${PREV}" "$INSTDIR\${NAME}"
+        ${EndIf}
+        ${IfNot} ${Errors}
+          ${ExitDo}
+        ${EndIf}
+      ${EndIf}
+      IntOp $R8 $R8 + 1
+      ${If} $R8 >= ${REPLACE_TRIES}
+        StrCpy $RecoveryFailed 1
+        ${ExitDo}
+      ${EndIf}
+      Sleep ${REPLACE_WAIT_MS}
+    ${Loop}
+  ${EndIf}
+!macroend
+
+!macro CleanBatch
+  Delete "$Batch\bureau-cli.exe"
+  Delete "$Batch\Bureau.exe"
+  Delete "$Batch\WebView2Loader.dll"
+  Delete "$Batch\installed.marker"
+  Delete "$Batch\uninstall.exe"
+  RMDir "$Batch"
+!macroend
+
+; The staging folders of any setup that was stopped half way.
+!macro CleanBatches
+  ${For} $R9 1 ${REPLACE_OLD_MAX}
+    StrCpy $Batch "$INSTDIR\setup.$R9.tmp"
+    !insertmacro CleanBatch
+  ${Next}
+  StrCpy $Batch ""
+!macroend
+
+; $Batch is "" except while files are staged or being replaced (.onInstFailed reads it).
+!macro InstallFiles
+  StrCpy $FailedFile "$INSTDIR"
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  IfErrors install_failed
+  !insertmacro CleanBatches
+  ${For} $R9 1 ${REPLACE_OLD_MAX}
+    ${IfNot} ${FileExists} "$INSTDIR\setup.$R9.tmp"
+      ${ExitFor}
+    ${EndIf}
+  ${Next}
+  ${If} $R9 > ${REPLACE_OLD_MAX}
+    Goto install_failed
+  ${EndIf}
+  StrCpy $Batch "$INSTDIR\setup.$R9.tmp"
+  ClearErrors
+  CreateDirectory "$Batch"
+  IfErrors install_failed
+  SetOverwrite try
+  !insertmacro StageFile "bureau-cli.exe"
+  !insertmacro StageFile "Bureau.exe"
+  !ifdef HAS_LOADER
+    !insertmacro StageFile "WebView2Loader.dll"
+  !endif
+  SetOverwrite on
+  StrCpy $FailedFile "$INSTDIR\installed.marker"
+  ClearErrors
+  FileOpen $0 "$Batch\installed.marker" w
+  IfErrors stage_failed
+  FileClose $0
+  IfErrors stage_failed
+  StrCpy $FailedFile "$INSTDIR\uninstall.exe"
+  WriteUninstaller "$Batch\uninstall.exe"
+  IfErrors stage_failed
+
+  !insertmacro ReserveFile "bureau-cli.exe" $PrevCli
+  !insertmacro ReserveFile "Bureau.exe" $PrevApp
+  !ifdef HAS_LOADER
+    !insertmacro ReserveFile "WebView2Loader.dll" $PrevLoader
+  !endif
+  !insertmacro ReserveFile "installed.marker" $PrevMarker
+  !insertmacro ReserveFile "uninstall.exe" $PrevUninstaller
+
+  !ifdef TEST_LOSE_STAGED ; installer/test/run.ps1 only: what an antivirus does to a staged program
+    Delete "$Batch\Bureau.exe"
+  !endif
+  !insertmacro PublishFile "bureau-cli.exe" $PrevCli
+  !insertmacro PublishFile "Bureau.exe" $PrevApp
+  !ifdef HAS_LOADER
+    !insertmacro PublishFile "WebView2Loader.dll" $PrevLoader
+  !endif
+  !insertmacro PublishFile "uninstall.exe" $PrevUninstaller
+  !insertmacro PublishFile "installed.marker" $PrevMarker
+  RMDir "$Batch"
+  Goto files_ready
+
+rollback:
+  !insertmacro RestoreFile "installed.marker" $PrevMarker
+  !insertmacro RestoreFile "uninstall.exe" $PrevUninstaller
+  !ifdef HAS_LOADER
+    !insertmacro RestoreFile "WebView2Loader.dll" $PrevLoader
+  !endif
+  !insertmacro RestoreFile "Bureau.exe" $PrevApp
+  !insertmacro RestoreFile "bureau-cli.exe" $PrevCli
+stage_failed:
+  !insertmacro CleanBatch
+install_failed:
+  StrCpy $Batch ""
+  !insertmacro REPLACE_FAILED "$FailedFile"
+files_ready:
+  StrCpy $Batch ""
+!macroend

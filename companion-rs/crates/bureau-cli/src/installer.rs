@@ -160,16 +160,32 @@ mod tests {
         // The exit codes the script reads.
         has(&format!("EXIT_APP_RUNNING {EXIT_APP_RUNNING}"));
         has(bureau_core::selfupdate::DIR_ARG);
-        // Program files go through the retry: a plain `File` skips a locked one silently. The
-        // one Claude Code's hooks keep running comes first.
-        assert!(!nsi.contains("File \"/oname=$INSTDIR"));
-        assert!(!nsi.contains("  File \"${STAGE}"));
-        let at = |name: &str| {
-            nsi.find(&format!("${{ReplaceFile}} \"${{STAGE}}\\{name}\""))
-                .unwrap_or_else(|| panic!("{name} is not installed with ReplaceFile"))
+        // Program files are staged, never written in place: a plain `File` skips a locked one
+        // silently.
+        let batch = include_str!("../../../installer/replace_file.nsh");
+        for script in [nsi, batch] {
+            assert!(!script.contains("File \"/oname=$INSTDIR"));
+            assert!(!script.contains("  File \"${STAGE}"));
+        }
+        has("!insertmacro InstallFiles");
+        let at = |step: &str, name: &str| {
+            batch
+                .find(&format!("!insertmacro {step} \"{name}\""))
+                .unwrap_or_else(|| panic!("{step} missing for {name}"))
         };
-        assert!(at("bureau-cli.exe") < at("Bureau.exe"));
-        assert!(at("Bureau.exe") < at("WebView2Loader.dll"));
+        for name in ["bureau-cli.exe", "Bureau.exe", "WebView2Loader.dll"] {
+            assert!(at("StageFile", name) < at("ReserveFile", "bureau-cli.exe"));
+        }
+        for name in [
+            "bureau-cli.exe",
+            "Bureau.exe",
+            "WebView2Loader.dll",
+            "installed.marker",
+            "uninstall.exe",
+        ] {
+            assert!(at("ReserveFile", name) < at("PublishFile", "bureau-cli.exe"));
+            assert!(at("PublishFile", name) < at("RestoreFile", name));
+        }
         // The self-update's arguments (stage C) and the marker it looks for.
         for arg in bureau_core::selfupdate::INSTALLER_ARGS {
             has(arg.split('=').next().unwrap());
@@ -190,6 +206,9 @@ mod tests {
                 .count(),
             2
         );
+        // So does the staging folder of a setup that was stopped.
+        assert!(nsi.contains("!insertmacro CleanBatches"));
+        assert!(batch.contains("  !insertmacro CleanBatches"));
         // The uninstaller takes Bureau out of the agents' settings before its program goes.
         let deleted = nsi.find("Delete \"$INSTDIR\\bureau-cli.exe\"").unwrap();
         for command in ["claude-setup", "omp-setup"] {

@@ -182,25 +182,43 @@ Function .onInit
   Call CheckInstDir
 FunctionEnd
 
-; A program file stayed locked: say so and stop (Abort ends the install, so the marker, the
-; registry and the shortcuts are not touched). An update closed the app: start it again.
+; Only restart an old installation if all of its files were restored.
 !macro REPLACE_FAILED PATH
   SetErrorLevel ${EXIT_FILE_LOCKED}
-  MessageBox MB_OK|MB_ICONSTOP "Another program is using this file, so it could not be replaced:$\r$\n${PATH}$\r$\n$\r$\nClose Claude Code sessions and run this setup again." /SD IDOK
+  ${If} $RecoveryFailed == 1
+    MessageBox MB_OK|MB_ICONSTOP "Setup could not restore all files. Close Bureau and run setup again. Backups are in $INSTDIR." /SD IDOK
+    Abort "The previous installation could not be fully restored."
+  ${EndIf}
+  MessageBox MB_OK|MB_ICONSTOP "Setup could not install ${PATH}.$\r$\nClose programs using Bureau, check free space and try again." /SD IDOK
   ${If} $IsUpdate == 1
   ${AndIf} ${FileExists} "$INSTDIR\Bureau.exe"
     Exec '"$INSTDIR\Bureau.exe"'
   ${EndIf}
-  Abort "Could not replace ${PATH}: it is in use."
+  Abort "Could not install ${PATH}."
 !macroend
+
+; A full disk ends the setup inside `File`, past every label of InstallFiles. Only staging extracts
+; files, so the old installation is still whole: clean up and start it again.
+Function .onInstFailed
+  ${If} $Batch != ""
+    SetErrorLevel ${EXIT_FILE_LOCKED}
+    !insertmacro CleanBatch
+    ${If} $IsUpdate == 1
+    ${AndIf} ${FileExists} "$INSTDIR\Bureau.exe"
+      Exec '"$INSTDIR\Bureau.exe"'
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 Section "Bureau" SecMain
   SectionIn RO
   InitPluginsDir
-  IfFileExists "$INSTDIR\installed.marker" 0 +3
-    StrCpy $Existing 1
-    Goto +2
   StrCpy $Existing 0
+  ; A setup stopped while replacing the files leaves the marker under its backup name.
+  ${If} ${FileExists} "$INSTDIR\installed.marker"
+  ${OrIf} ${FileExists} "$INSTDIR\installed.marker.*.old"
+    StrCpy $Existing 1
+  ${EndIf}
 
   ; The helper, from a temporary copy (the one in $INSTDIR is replaced below).
   SetOutPath "$PLUGINSDIR"
@@ -216,22 +234,13 @@ Section "Bureau" SecMain
     Abort "Bureau is still running."
   ${EndIf}
 
-  ; 2. The files. bureau-cli.exe first: Claude Code's hooks run it all the time and a self-update
-  ; waits in it, so it is the one that may be in use, and stopping there leaves the installed
-  ; version whole.
-  SetOutPath "$INSTDIR"
+  ; 2. Stage, reserve, then publish. Only remove old copies after the full set succeeds.
+  !insertmacro InstallFiles
   ${DeleteOld} "$INSTDIR\bureau-cli.exe"
   ${DeleteOld} "$INSTDIR\Bureau.exe"
   ${DeleteOld} "$INSTDIR\WebView2Loader.dll"
-  ${ReplaceFile} "${STAGE}\bureau-cli.exe" "$INSTDIR\bureau-cli.exe"
-  ${ReplaceFile} "${STAGE}\Bureau.exe" "$INSTDIR\Bureau.exe"
-  !if /FileExists "${STAGE}\WebView2Loader.dll"
-    ${ReplaceFile} "${STAGE}\WebView2Loader.dll" "$INSTDIR\WebView2Loader.dll"
-  !endif
-  ; Only a program with this file beside it updates itself.
-  FileOpen $0 "$INSTDIR\installed.marker" w
-  FileClose $0
-  WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${DeleteOld} "$INSTDIR\installed.marker"
+  ${DeleteOld} "$INSTDIR\uninstall.exe"
 
   ; 3. Registry: where we are, and Apps & features.
   WriteRegStr HKCU "Software\Bureau" "InstallDir" "$INSTDIR"
@@ -310,8 +319,11 @@ Section "Uninstall"
   ${DeleteOld} "$INSTDIR\Bureau.exe"
   ${DeleteOld} "$INSTDIR\bureau-cli.exe"
   ${DeleteOld} "$INSTDIR\WebView2Loader.dll"
+  ${DeleteOld} "$INSTDIR\installed.marker"
+  ${DeleteOld} "$INSTDIR\uninstall.exe"
   Delete "$INSTDIR\installed.marker"
   Delete "$INSTDIR\uninstall.exe"
+  !insertmacro CleanBatches
 
   Delete "$SMPROGRAMS\Bureau\Bureau.lnk"
   Delete "$SMPROGRAMS\Bureau\Pair with the board.lnk"

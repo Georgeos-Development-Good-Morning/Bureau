@@ -285,7 +285,7 @@ static void test_countdown_next(void)
 {
     reset();
     CHECK(ui_countdown_next() == NULL);
-    ui_countdown_t cd[3] = {{"Unknown", -1, 1, 1}, {"Later", 12, 1, 1}, {"Soon", 3, 1, 1}};
+    ui_countdown_t cd[3] = {{"Unknown", -1, 1, 1, 0}, {"Later", 12, 1, 1, 0}, {"Soon", 3, 1, 1, 0}};
     ui_set_countdowns(cd, 3);
     CHECK(strcmp(ui_countdown_next()->title, "Soon") == 0);
     ui_set_countdowns(cd, 1);

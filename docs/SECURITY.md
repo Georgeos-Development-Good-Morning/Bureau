@@ -142,6 +142,18 @@ Computer and under the pairing code.
 - A different certificate fails the connection with "pair again". That happens after
   Settings > Computer > New identity (the board forgets its key and makes another; every computer
   must pair again) or if something stands in between.
+- The board binds its saved pairing list to the full certificate SHA-256 in NVS. Existing
+  lists without a binding are adopted only with a successfully loaded identity. A reset
+  saves the empty pairing list before erasing the key. If the key is lost, the board clears
+  old credentials before saving a replacement. Failed binding disables paired sign-in and
+  pairing for that boot. An unreadable or invalid identity stays on flash with HTTPS disabled.
+  Restart first. If needed, use New identity in Settings and pair each computer again.
+  A separately configured build-time token is independent of this list.
+- If the board cannot open NVS at boot, it leaves the partition intact. A trial build restarts
+  for rollback. Otherwise network services stay off and the screen explains recovery. Restart
+  first; after a downgrade, install the newer firmware again over USB. If the partition itself is
+  damaged, "Erase saved data" on that screen (asked twice) deletes Wi-Fi, pairings, the identity,
+  settings and the shopping list. The same over USB: `esptool erase-region 0x9000 0x6000`.
 - The one place a certificate is read without being trusted is that first look at pairing
   (`tls.peek_certificate`): nothing is sent over it, and nothing it returns is used until the
   person confirms the fingerprint.
@@ -149,6 +161,10 @@ Computer and under the pairing code.
   cable can read it (see "Physical access").
 
 ## Signed firmware updates (opt-in, off by default)
+
+The update prompt shows the signature policy compiled into the running board. The computer
+supplies its name and proposed version. Its optional source header cannot establish provenance
+and never changes the wording of the approval.
 
 The shipped `sdkconfig.defaults` builds **unsigned** firmware. Updates over
 Wi-Fi require a token and, by default, approval on the board. The `sdkconfig.signed` profile turns on ESP-IDF's
