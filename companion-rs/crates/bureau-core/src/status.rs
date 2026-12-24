@@ -215,7 +215,8 @@ replies!(
     UpdateView,
     Done,
     crate::settings::SettingsView,
-    crate::config_view::ConfigView
+    crate::config_view::ConfigView,
+    crate::light_layout::LayoutReview
 );
 
 /// Names of the reply types, for the test that checks the commands' signatures.
@@ -225,6 +226,7 @@ pub const REPLY_TYPES: &[&str] = &[
     "Done",
     "SettingsView",
     "ConfigView",
+    "LayoutReview",
 ];
 
 #[cfg(test)]
@@ -389,6 +391,6 @@ mod tests {
 
     #[test]
     fn the_reply_list_names_every_reply_type() {
-        assert_eq!(REPLY_TYPES.len(), 5);
+        assert_eq!(REPLY_TYPES.len(), 6);
     }
 }

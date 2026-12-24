@@ -421,102 +421,39 @@ function buildLights() {
 
 // ---- Lights: the layout editor ------------------------------------------------------------
 
-// The board shows the first 6 entries that are not hidden; a group takes at most 8 lights; an
-// id is 1-23 bytes of UTF-8 without control characters (the companion checks all of it again).
-const MAX_ID_BYTES = 23;
-const MAX_NAME_BYTES = 64;
-const MAX_MEMBERS = 8;
+// The rules (which entries reach the board, what an id or a name may be, when a save is refused)
+// are the companion's: the page keeps the draft and draws what `review_light_layout` makes of it.
 
 /** The draft the person is editing; null until the page builds it from the config view. */
 let layoutUi = null;
 
-const encoder = new TextEncoder();
-
-function byteLength(s) {
-  return encoder.encode(s).length;
-}
-
 function newLayoutUi() {
-  const v = (state.config && state.config.layout) || { entries: [], groups: [], lights: [], max_shown: 6, warning: null };
-  const ui = {
+  const v = (state.config && state.config.layout) || { entries: [], groups: [], lights: [], warning: null };
+  return {
     lights: v.lights.map((l) => ({ id: l.id, name: l.name })),
     groups: v.groups.map((g) => ({ id: g.id, name: g.name, members: g.members.slice() })),
     order: v.entries.map((e) => e.id),
     hidden: new Set(v.entries.filter((e) => e.hidden).map((e) => e.id)),
-    maxShown: v.max_shown || 6,
     warning: v.warning,
     base: v.fingerprint || null, // what the file said when this draft began (the save sends it back)
     // set: the view could not show everything, so a save would rewrite the file
     cut: v.cut || (state.config ? null : "The lights couldn't be loaded, so the layout can't be saved."),
-    stale: false,
+    verdict: null, // the companion's last review of the draft
+    asked: 0, // reviews asked for: only the latest one is drawn
     dirty: false,
     list: h("div"),
     line: msgLine(),
     el: null,
   };
-  normalizeLayout(ui);
-  return ui;
 }
 
 function groupOf(ui, lightId) {
   return ui.groups.find((g) => g.members.includes(lightId)) || null;
 }
 
-/** `order` names exactly the entries there are: lights in no group, then groups, each once. */
-function normalizeLayout(ui) {
-  const valid = [...ui.lights.filter((l) => !groupOf(ui, l.id)).map((l) => l.id), ...ui.groups.map((g) => g.id)];
-  const seen = new Set();
-  const kept = ui.order.filter((id) => valid.includes(id) && !seen.has(id) && seen.add(id));
-  ui.order = kept.concat(valid.filter((id) => !seen.has(id)));
-  ui.hidden = new Set([...ui.hidden].filter((id) => valid.includes(id)));
-}
-
-function entryOf(ui, id) {
-  const g = ui.groups.find((x) => x.id === id);
-  if (g) return { id, name: g.name, group: g, hidden: ui.hidden.has(id) };
-  const l = ui.lights.find((x) => x.id === id);
-  return { id, name: l ? l.name : id, group: null, hidden: ui.hidden.has(id) };
-}
-
 function lightName(ui, id) {
   const l = ui.lights.find((x) => x.id === id);
   return l ? l.name : id;
-}
-
-/** Ids of the entries that reach the board: the first `maxShown` that are not hidden. */
-function onBoard(ui) {
-  return new Set(ui.order.filter((id) => !ui.hidden.has(id)).slice(0, ui.maxShown));
-}
-
-/** Why `id` can't be a group's id, or "". */
-function idProblem(ui, id, except) {
-  if (id.length === 0) return "Give the group an id.";
-  if (byteLength(id) > MAX_ID_BYTES) return "The id is over " + MAX_ID_BYTES + " bytes.";
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(id)) return "The id has control characters.";
-  if (ui.lights.some((l) => l.id === id)) return "That id is already a light's.";
-  if (ui.groups.some((g) => g.id === id && g !== except)) return "Another group already has that id.";
-  return "";
-}
-
-function nameProblem(name) {
-  if (name.trim().length === 0) return "Give the group a name.";
-  if (byteLength(name) > MAX_NAME_BYTES) return "The name is over " + MAX_NAME_BYTES + " bytes.";
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return "The name has control characters.";
-  return "";
-}
-
-/** An id from a name: lowercase letters and digits joined by dashes, made unique. */
-function idFromName(ui, name) {
-  let base = name
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, MAX_ID_BYTES - 3);
-  if (base.length === 0) base = "group";
-  let id = base;
-  for (let n = 2; idProblem(ui, id, null) !== ""; n++) id = base + "-" + n;
-  return id;
 }
 
 function layoutEdit(ui) {
@@ -527,12 +464,20 @@ function layoutEdit(ui) {
   };
 }
 
-const STALE_NOTE = "config.toml changed since this page loaded the lights. Discard your changes to load it again.";
+/** The companion's review of `edit` (the draft unless given), and of the new-group form if asked. */
+function reviewLayout(ui, newGroup, edit) {
+  return call("review_light_layout", { layout: edit || layoutEdit(ui), newGroup: newGroup || null, base: ui.base });
+}
+
+/** What the review says of one field (`name:<id>`, `members:<id>`), or "". */
+function problemOf(v, field) {
+  const p = v.problems.find((x) => x.field === field);
+  return p ? p.text : "";
+}
 
 function markDirty(ui) {
   ui.dirty = true;
-  if (ui.stale) say(ui.line, STALE_NOTE, "err");
-  else say(ui.line, "");
+  say(ui.line, "");
 }
 
 /** Focuses the first of `keys` that is there and not disabled (a moved row may have lost a button). */
@@ -557,30 +502,44 @@ function nameEntry(ui, id, name) {
   }
 }
 
-/** Redraws the lists; `focusKey` (or a list of them, best first) names the control to focus. */
-function drawLayout(ui, focusKey) {
-  normalizeLayout(ui);
-  const shown = onBoard(ui);
-  const unhidden = ui.order.filter((id) => !ui.hidden.has(id)).length;
-  const count = h("span", "pill" + (unhidden > ui.maxShown ? " run" : " ok"), shown.size + " of " + ui.maxShown + " shown");
+/** Redraws the lists from a review of the draft; `focusKey` (or a list of them, best first) names
+ * the control to focus. */
+async function drawLayout(ui, focusKey) {
+  const asked = ++ui.asked;
+  let v;
+  try {
+    v = await reviewLayout(ui);
+  } catch (e) {
+    if (asked === ui.asked) say(ui.line, errorText(e), "err");
+    return;
+  }
+  if (asked !== ui.asked || layoutUi !== ui) return;
+  ui.verdict = v;
+  ui.order = v.entries.map((e) => e.id);
+  ui.hidden = new Set(v.entries.filter((e) => e.hidden).map((e) => e.id));
+  if (v.stale) say(ui.line, v.stale, "err");
+  const maxShown = v.max_shown;
+  const shown = v.entries.filter((e) => e.on_board).length;
+  const unhidden = v.entries.filter((e) => !e.hidden).length;
+  const count = h("span", "pill" + (unhidden > maxShown ? " run" : " ok"), shown + " of " + maxShown + " shown");
   const card = h("div", "card");
   card.append(
     h("div", "row", h("span", "card-title", "Board order"), count),
-    h("div", "small", "The board shows the first " + ui.maxShown + " entries that are not hidden. Drag a row or use the arrows to reorder.")
+    h("div", "small", "The board shows the first " + maxShown + " entries that are not hidden. Drag a row or use the arrows to reorder.")
   );
-  if (unhidden > ui.maxShown) {
-    card.append(h("div", "small warn", "More than " + ui.maxShown + " are switched on: only the first " + ui.maxShown + " appear on the board, the rest wait. Hide one to bring the next in."));
+  if (unhidden > maxShown) {
+    card.append(h("div", "small warn", "More than " + maxShown + " are switched on: only the first " + maxShown + " appear on the board, the rest wait. Hide one to bring the next in."));
   }
-  if (ui.order.length === 0) card.append(h("div", "empty", "No lights in config.toml yet."));
+  if (v.entries.length === 0) card.append(h("div", "empty", "No lights in config.toml yet."));
   const rows = h("div", "lay-list");
-  ui.order.forEach((id, i) => rows.append(entryRow(ui, id, i, shown)));
+  v.entries.forEach((e, i) => rows.append(entryRow(ui, e, i)));
   card.append(rows);
   if (ui.warning) card.append(h("div", "small warn", ui.warning));
 
   const groups = h("div", "card", h("div", "row", h("span", "card-title", "Groups"), h("span", "small", "Lights in a group share one card.")));
   if (ui.groups.length === 0) groups.append(h("div", "empty", "No groups yet."));
-  for (const g of ui.groups) groups.append(groupBox(ui, g));
-  groups.append(newGroupForm(ui));
+  for (const g of ui.groups) groups.append(groupBox(ui, g, v));
+  groups.append(newGroupForm(ui, v));
 
   ui.list.replaceChildren(card, groups);
   if (focusKey) focusFirst(ui, focusKey);
@@ -596,15 +555,16 @@ function moveEntry(ui, id, to) {
 
 let dragId = null;
 
-function entryRow(ui, id, i, shown) {
-  const e = entryOf(ui, id);
+/** `e` is an entry of the review: id, name, members (a group's), hidden, on_board. */
+function entryRow(ui, e, i) {
+  const id = e.id;
   const row = h("div", "list-row lay-row");
   row.dataset.id = id;
   const handle = h("span", "handle", "⋮⋮");
   handle.setAttribute("aria-hidden", "true");
   handle.draggable = true; // only the handle starts a drag; the arrows are the keyboard path
-  const detail = e.group ? "Group of " + e.group.members.length + ": " + (e.group.members.map((m) => lightName(ui, m)).join(", ") || DASH) : "Light";
-  const hiddenNote = e.hidden ? pill("Hidden", "") : shown.has(id) ? null : pill("Not on the board", "run");
+  const detail = e.members ? "Group of " + e.members.length + ": " + (e.members.map((m) => lightName(ui, m)).join(", ") || DASH) : "Light";
+  const hiddenNote = e.hidden ? pill("Hidden", "") : e.on_board ? null : pill("Not on the board", "run");
   const up = button("↑", () => {
     moveEntry(ui, id, i - 1);
     drawLayout(ui, ["up:" + id, "down:" + id, "show:" + id]);
@@ -671,7 +631,7 @@ function entryRow(ui, id, i, shown) {
   return row;
 }
 
-function groupBox(ui, g) {
+function groupBox(ui, g, v) {
   const name = h("input", "in");
   name.type = "text";
   name.value = g.name;
@@ -681,18 +641,35 @@ function groupBox(ui, g) {
   name.dataset.key = "gname:" + g.id;
   const problem = h("p", "msg err");
   problem.setAttribute("role", "status");
-  name.addEventListener("input", () => {
-    const why = nameProblem(name.value);
+  let asked = 0;
+  let bad = false;
+  name.addEventListener("input", async () => {
+    const n = ++asked;
+    const typed = name.value;
+    const edit = layoutEdit(ui);
+    const mine = edit.groups.find((x) => x.id === g.id);
+    if (mine) mine.name = typed;
+    let why;
+    try {
+      const r = await reviewLayout(ui, null, edit);
+      if (n !== asked || layoutUi !== ui) return;
+      why = problemOf(r, "name:" + g.id);
+      if (why === "" && r.stale) say(ui.line, r.stale, "err");
+    } catch (e) {
+      why = errorText(e);
+    }
+    bad = why !== "";
     say(problem, why, "err");
-    if (why === "") {
-      g.name = name.value;
+    if (!bad) {
+      g.name = typed;
       nameEntry(ui, g.id, g.name);
       markDirty(ui);
     }
   });
   name.addEventListener("change", () => {
     // no rebuild here: it would swallow the click that caused the blur
-    if (nameProblem(name.value) !== "") name.value = g.name;
+    if (bad) name.value = g.name;
+    bad = false;
     say(problem, "");
   });
   const del = button("Delete group", () => {
@@ -705,7 +682,7 @@ function groupBox(ui, g) {
     drawLayout(ui, "newname");
   });
   const picks = h("div", "check-list");
-  const full = g.members.length >= MAX_MEMBERS;
+  const full = g.members.length >= v.max_members;
   for (const l of ui.lights) {
     const other = groupOf(ui, l.id);
     if (other && other !== g) continue;
@@ -724,7 +701,7 @@ function groupBox(ui, g) {
     picks.append(label);
   }
   if (picks.children.length === 0) picks.append(h("div", "small", "Every light is in another group."));
-  const note = g.members.length === 0 ? "Pick at least one light." : g.members.length + " of " + MAX_MEMBERS + " lights";
+  const note = problemOf(v, "members:" + g.id) || g.members.length + " of " + v.max_members + " lights";
   return h(
     "div",
     "group-box",
@@ -735,7 +712,7 @@ function groupBox(ui, g) {
   );
 }
 
-function newGroupForm(ui) {
+function newGroupForm(ui, v) {
   const name = h("input", "in");
   name.type = "text";
   name.autocomplete = "off";
@@ -750,31 +727,47 @@ function newGroupForm(ui) {
   id.setAttribute("aria-label", "New group id");
   let idTouched = false;
   const line = msgLine();
-  name.addEventListener("input", () => {
-    if (!idTouched) id.value = name.value.trim() === "" ? "" : idFromName(ui, name.value);
+  let asked = 0;
+  name.addEventListener("input", async () => {
     say(line, "");
+    if (idTouched) return;
+    const n = ++asked;
+    try {
+      const r = await reviewLayout(ui, { name: name.value, id: null });
+      if (n === asked && !idTouched && r.new_group) id.value = r.new_group.id;
+    } catch (e) {
+      say(line, errorText(e), "err");
+    }
   });
   id.addEventListener("input", () => {
     idTouched = true;
     say(line, "");
   });
-  const add = button("New group", () => {
-    const why = nameProblem(name.value) || idProblem(ui, id.value, null);
-    if (why !== "") {
+  const add = button("New group", async () => {
+    const ask = { name: name.value, id: id.value };
+    let why;
+    try {
+      const r = await reviewLayout(ui, ask);
+      why = r.new_group ? r.new_group.problem : null;
+    } catch (e) {
+      why = errorText(e);
+    }
+    if (layoutUi !== ui) return;
+    if (why) {
       say(line, why, "err");
       return;
     }
-    ui.groups.push({ id: id.value, name: name.value, members: [] });
-    ui.order.push(id.value);
+    ui.groups.push({ id: ask.id, name: ask.name, members: [] });
+    ui.order.push(ask.id);
     markDirty(ui);
-    drawLayout(ui, "gname:" + id.value);
+    drawLayout(ui, "gname:" + ask.id);
   });
   return h(
     "div",
     "group-box",
     h("div", "field", h("label", "", "New group"), name),
     h("div", "field", h("label", "", "Id"), id, add),
-    h("div", "small", "The id is made from the name; change it if you like (up to " + MAX_ID_BYTES + " bytes). It can't be changed later."),
+    h("div", "small", "The id is made from the name; change it if you like (up to " + v.max_id_bytes + " bytes). It can't be changed later."),
     line
   );
 }
@@ -795,8 +788,9 @@ async function checkLayoutChanged() {
       layoutUi = null;
       render(false);
     } else {
-      ui.stale = true;
-      say(ui.line, STALE_NOTE, "err");
+      // told, not redrawn: a redraw would take the focus from what is being edited
+      const v = await reviewLayout(ui);
+      if (layoutUi === ui && v.stale) say(ui.line, v.stale, "err");
     }
   } catch (e) {
     // the next focus tries again
@@ -819,18 +813,21 @@ function layoutEditor() {
           say(ui.line, ui.cut, "err");
           return Promise.resolve();
         }
-        const empty = ui.groups.find((g) => g.members.length === 0);
-        if (empty) {
-          say(ui.line, "Group " + empty.name + " has no lights: pick one or delete it.", "err");
-          return Promise.resolve();
-        }
-        return run(b, ui.line, "set_light_layout", { layout: layoutEdit(ui), base: ui.base }, async () => {
-          await loadConfig();
-          layoutUi = null;
-          // the person may have gone to another page while this ran
-          if (state.page !== "lights") return;
-          render(false);
-          say(layoutUi.line, "Saved. The companion reconnects in a moment.", "good");
+        const layout = layoutEdit(ui);
+        // the companion's rules first, so the refusal is in the page's words
+        return run(b, ui.line, "review_light_layout", { layout, newGroup: null, base: ui.base }, async (v) => {
+          if (v.refused) {
+            say(ui.line, v.refused, "err");
+            return;
+          }
+          await run(b, ui.line, "set_light_layout", { layout, base: ui.base }, async () => {
+            await loadConfig();
+            layoutUi = null;
+            // the person may have gone to another page while this ran
+            if (state.page !== "lights") return;
+            render(false);
+            say(layoutUi.line, "Saved. The companion reconnects in a moment.", "good");
+          });
         });
       },
       true

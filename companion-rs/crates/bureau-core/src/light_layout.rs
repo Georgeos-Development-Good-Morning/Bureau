@@ -25,6 +25,12 @@ const MAX_LIST: usize = 64;
 /// A group name is only shown (the board cuts it to `board_slots::LIGHT_NAME`); this just bounds
 /// what is stored.
 const NAME_MAX_BYTES: usize = 64;
+/// What a save made from a layout the file no longer has is told (and the editor, before it).
+pub const STALE_NOTE: &str =
+    "config.toml changed since this page loaded the lights. Discard your changes to load it again.";
+
+mod review;
+pub use review::{LayoutReview, NewGroup, NewGroupReview, Problem, ReviewedEntry, review};
 
 /// One `[[light_groups]]` table.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -481,6 +487,32 @@ pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, WriteE
     Ok(out)
 }
 
+/// Why `name` can't be a group's name, in the window's words; None: it can.
+fn name_problem(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        Some("Give the group a name.".into())
+    } else if name.len() > NAME_MAX_BYTES {
+        Some(format!("The name is over {NAME_MAX_BYTES} bytes."))
+    } else if name.chars().any(char::is_control) {
+        Some("The name has control characters.".into())
+    } else {
+        None
+    }
+}
+
+/// Why `id` can't be a group's id whatever else is in the file, in the window's words.
+fn id_problem(id: &str) -> Option<String> {
+    if id.is_empty() {
+        Some("Give the group an id.".into())
+    } else if id.len() > board_slots::ID {
+        Some(format!("The id is over {} bytes.", board_slots::ID))
+    } else if !takes_id(id) {
+        Some("The id has control characters.".into())
+    } else {
+        None
+    }
+}
+
 fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
     let ids = |list: &[String], what: &str| -> Result<(), String> {
         if list.len() > MAX_LIST {
@@ -500,16 +532,13 @@ fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
     ids(&edit.hidden, "hidden")?;
     for g in &edit.groups {
         let id = shown_id(&g.id);
-        if g.id.is_empty() || !takes_id(&g.id) {
+        if id_problem(&g.id).is_some() {
             return Err(format!(
                 "light group {id}: its id is empty, over {} bytes or has control characters",
                 board_slots::ID
             ));
         }
-        if g.name.trim().is_empty()
-            || g.name.len() > NAME_MAX_BYTES
-            || g.name.chars().any(char::is_control)
-        {
+        if name_problem(&g.name).is_some() {
             return Err(format!(
                 "light group {id}: the name is empty, too long or has control characters"
             ));

@@ -37,6 +37,16 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   the cover, `board-info` and `check-update`. Fixed by it: `doctor` warned of a weak signal from a
   report hours old (a report older than `STALE_S` now says nothing of the signal), and it wrote
   ages its own way; `debug` kept its own `kib`.
+- **The tray app's layout editor asks the companion** (`light_layout::review`, the read-only
+  `review_light_layout` command): the page keeps the draft and draws the review (board order,
+  what reaches the board, why a field or a save is refused, a stale layout). Deleted from
+  `app.js`: `MAX_ID_BYTES`/`MAX_NAME_BYTES`/`MAX_MEMBERS`, `idProblem`, `nameProblem`,
+  `normalizeLayout`, `onBoard`, `idFromName` and the stale sentence (now `light_layout::STALE_NOTE`,
+  also the save's refusal). A new group's id from a name no longer goes through NFKD: accented
+  Latin letters are folded by a table, others become dashes. Check owed on Windows: `app-*.exe`
+  from `app/win-build.sh` (web_page and the lib's tests don't start in WSL), and the Lights page
+  in `Bureau.exe`: reorder, hide, a group's name refused while typed, a new group's id made from
+  its name, an empty group refused at save, the stale line after a hand edit.
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 
