@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bureau_core::board_info;
 use bureau_core::config::Config;
-use bureau_core::link::BoardLink;
+use bureau_core::link::{BoardLink, Who};
 use bureau_core::ota::{
     self, AskParams, Asked, ImageProblem, Upload, ask_board, check_image, image_version, is_signed,
     look_at_board, post_image, sha256_hex,
@@ -37,9 +37,9 @@ pub struct UpdateParams<'a> {
     pub force: bool,
     /// Ask the board which firmware it runs once it has restarted.
     pub verify: bool,
-    pub computer: &'a str,
-    /// This companion's version, for the sign-in that verifies.
-    pub version: &'a str,
+    /// This companion: the board's question names its computer, and the looks that verify sign
+    /// in as it.
+    pub who: Who,
     pub poll: Duration,
     /// How long to ask what became of the update (`update_fate`), and when a board that is still
     /// the old one has surely restarted.
@@ -73,7 +73,7 @@ async fn follow(
     let mut told = Fate::Restarting;
     loop {
         let left = p.limits.decide_within.saturating_sub(began.elapsed());
-        let sighting = look_at_board(&p.link, p.version, p.computer, left.min(LOOK_WITHIN)).await;
+        let sighting = look_at_board(&p.link, &p.who, left.min(LOOK_WITHIN)).await;
         // A look cut short by the end of the time is no news of the board: it never had its time.
         if !(sighting == Sighting::Absent && began.elapsed() >= p.limits.decide_within) {
             following.see(began.elapsed(), sighting);
@@ -198,7 +198,7 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
     let ask = AskParams {
         version: version.clone().unwrap_or_default(),
         computer: bureau_core::board_slots::fit(
-            p.computer,
+            &p.who.computer,
             bureau_core::board_slots::COMPUTER_NAME,
         )
         .to_string(),
@@ -209,7 +209,7 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
     // The version it runs now: an install of that same version can't be told from a board that
     // did not take it (`update_fate`).
     let before = match (p.verify, &version) {
-        (true, Some(_)) => match look_at_board(&p.link, p.version, p.computer, LOOK_WITHIN).await {
+        (true, Some(_)) => match look_at_board(&p.link, &p.who, LOOK_WITHIN).await {
             Sighting::Running { firmware, .. } => Some(firmware),
             _ => None,
         },
@@ -221,15 +221,11 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
         let mut on_wait = || con.say("waiting for you to tap Allow on the board (60 s)...");
         ask_board(&http, &ask, p.poll, &mut on_wait, cancel).await
     };
-    let grant = match &asked {
-        Asked::Allowed(g) => {
-            con.say("allowed on the board.");
-            g.clone()
-        }
-        Asked::Unsupported => {
-            con.say("note: this board's firmware is from before updates asked for a tap; sending directly.");
-            String::new()
-        }
+    match &asked {
+        Asked::Allowed(_) => con.say("allowed on the board."),
+        Asked::Unsupported => con.say(
+            "note: this board's firmware is from before updates asked for a tap; sending directly.",
+        ),
         Asked::Unreachable(m) => {
             con.say(&format!(
                 "{m}. Nothing was sent or queued: check that it is on and on this network, then run the command again."
@@ -243,6 +239,9 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
             ));
             return 1;
         }
+    }
+    let Some(grant) = asked.grant() else {
+        return 1; // said above
     };
     con.say(&format!(
         "sending {:.0} KB to {}; the screen shows progress...",
@@ -262,7 +261,7 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
         post_image(
             &http,
             &image,
-            &grant,
+            grant,
             p.force,
             ota::UPLOAD_TIMEOUT,
             &mut on_progress,
@@ -373,8 +372,11 @@ mod tests {
             file: &f.file,
             force: false,
             verify,
-            computer: "LAPTOP",
-            version: "0.3.0",
+            who: Who {
+                computer: "LAPTOP".into(),
+                version: "0.3.0".into(),
+                os: "windows".into(),
+            },
             poll: Duration::from_millis(10),
             limits: Limits {
                 decide_within: Duration::from_secs(5),

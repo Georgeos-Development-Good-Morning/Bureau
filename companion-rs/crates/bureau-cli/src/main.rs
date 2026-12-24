@@ -6,7 +6,7 @@ use bureau_cli::{
 use bureau_core::board_info;
 use bureau_core::companion_update::{CompanionUpdate, Facts, Installer};
 use bureau_core::config;
-use bureau_core::link::{self, BoardLink, LinkError, Who};
+use bureau_core::link::{BoardLink, LinkError, Who};
 use bureau_core::paths::config_dir;
 use bureau_core::{selfupdate, updates};
 
@@ -387,16 +387,13 @@ async fn pair_command(
         );
         return std::process::ExitCode::FAILURE;
     };
-    let computer = computer_name();
     let options = pair::Options {
         host: host_given.then_some(host),
         port: port_given,
         name,
         cfg_host: &cfg.board.host,
         cfg_tls_port: cfg.board.tls_port,
-        version: env!("CARGO_PKG_VERSION"),
-        os: os_name(),
-        computer: &computer,
+        who: who(),
     };
     let find = || -> futures_util::future::BoxFuture<'static, Vec<bureau_core::mdns::Found>> {
         Box::pin(bureau_core::mdns::discover(std::time::Duration::from_secs(
@@ -442,14 +439,12 @@ async fn update_command(
         eprintln!("credentials: {e}");
         return std::process::ExitCode::FAILURE;
     }
-    let computer = computer_name();
     let params = firmware::UpdateParams {
         link: board,
         file,
         force,
         verify,
-        computer: &computer,
-        version: env!("CARGO_PKG_VERSION"),
+        who: who(),
         poll: firmware::UpdateParams::POLL,
         limits: bureau_core::update_fate::Limits::default(),
         verify_every: firmware::UpdateParams::VERIFY_EVERY,
@@ -500,9 +495,13 @@ fn github_door() -> Option<bureau_core::web::Web> {
         .ok()
 }
 
-/// Closing politely, but never waiting more than 2 s for the board to answer.
-async fn close(ws: &mut link::BoardSocket) {
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), ws.close(None)).await;
+/// This companion, as it names itself to the board.
+fn who() -> Who {
+    Who {
+        computer: computer_name(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        os: os_name().into(),
+    }
 }
 
 async fn probe(board: &BoardLink) -> std::process::ExitCode {
@@ -517,33 +516,17 @@ async fn probe(board: &BoardLink) -> std::process::ExitCode {
         "pinned certificate {}",
         bureau_core::tls::fingerprint(&creds.pin)
     );
-    let (mut ws, creds) = match board.connect().await {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-    println!("TLS and WebSocket up: {}", board.url());
-    // yield: true, so a running companion keeps the board (the answer is then `busy`, which
-    // still proves the token: the board checks it first).
-    let computer = computer_name();
-    let who = Who {
-        version: env!("CARGO_PKG_VERSION"),
-        os: os_name(),
-        computer: &computer,
-    };
-    let said = BoardLink::hello_once(&mut ws, &creds, &who).await;
-    if !matches!(&said, Err(LinkError::Closed | LinkError::Broken(_))) {
-        close(&mut ws).await;
-    }
-    match said {
+    // yield, so a running companion keeps the board (the answer is then `busy`, which still
+    // proves the token: the board checks it first).
+    match board.look(&who(), PROBE_WITHIN).await {
         Ok(w) => println!(
-            "signed in: board firmware {}",
+            "TLS and WebSocket up: {}\nsigned in: board firmware {}",
+            board.url(),
             w.firmware.as_deref().unwrap_or("?")
         ),
         Err(LinkError::Busy { by, .. }) => println!(
-            "token accepted; the board is in use by {}",
+            "TLS and WebSocket up: {}\ntoken accepted; the board is in use by {}",
+            board.url(),
             if by.is_empty() {
                 "another companion"
             } else {
@@ -557,6 +540,9 @@ async fn probe(board: &BoardLink) -> std::process::ExitCode {
     }
     std::process::ExitCode::SUCCESS
 }
+
+/// `bureau probe` gives up after this.
+const PROBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(test)]
 mod tests {

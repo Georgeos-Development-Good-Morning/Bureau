@@ -27,6 +27,11 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   nothing (now it stops and the lights feed says why); lyrics failures never reached the Status
   page; the calendars never said when the next try was. `Policy.backoff` is gone: the four feeds
   that set it always read Ok, so its branch never ran.
+- **One look at the board** (`BoardLink::look`): connect, `hello` with `yield`, close, within a
+  time given, for `bureau probe` and an update's checks; the companion names itself with one `Who`
+  everywhere (pairing included). Fixed by it: an update's looks said the OS as Rust names it
+  (`windows`) instead of `os_name()`. `ota::board_firmware` (no caller left) is gone, and the mock
+  board's update test takes the grant by the rule `bureau update` follows (`Asked::grant`).
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 

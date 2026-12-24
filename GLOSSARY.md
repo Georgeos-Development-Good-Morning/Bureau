@@ -200,7 +200,7 @@ The one TLS check the companion makes: it accepts the board's saved certificate 
 _Avoid_: trust store, CA bundle, skip-verify
 
 **Board link**:
-The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
+The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). One look (`look`: connect, a `hello` that takes the board from no one, close, within a time given) is how probe and an update's checks ask the board what it runs, signing in as this companion's one identity (`Who`: computer name, version, OS). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
 _Avoid_: board connection, client, board config
 
 **Runtime**:

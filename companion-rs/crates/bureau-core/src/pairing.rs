@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::Message as Ws;
 
 use crate::credentials::Credentials;
 use crate::keyring::{CredentialStore, Keyring};
-use crate::link::{self, LinkError};
+use crate::link::{self, LinkError, Who};
 use crate::lock::InstanceLock;
 use crate::protocol::Message;
 use crate::secrets::{
@@ -76,10 +76,10 @@ pub fn is_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub fn pair_message(code: &str, name: &str, version: &str, os: &str) -> Message {
+pub fn pair_message(code: &str, who: &Who) -> Message {
     let data = serde_json::json!({
         "code": code,
-        "companion": {"name": name, "version": version, "os": os},
+        "companion": {"name": who.computer, "version": who.version, "os": who.os},
     });
     Message::new("pair", data.as_object().cloned().unwrap_or_default())
 }
@@ -99,15 +99,13 @@ fn map_link(e: LinkError) -> PairError {
 }
 
 /// Sends `pair` over a connection that trusts `pin` alone and returns the token from `paired`.
-#[allow(clippy::too_many_arguments)] // the plan's public shape; the callers pass named values
+/// The board shows `who.computer` for this computer.
 pub async fn request_token(
     host: &str,
     port: u16,
     pin: &CertificateDer<'static>,
     code: &str,
-    name: &str,
-    version: &str,
-    os: &str,
+    who: &Who,
     limit: Duration,
 ) -> Result<Token, PairError> {
     if !is_code(code) {
@@ -116,7 +114,7 @@ pub async fn request_token(
     let mut ws = link::connect_pinned(host, port, pin)
         .await
         .map_err(map_link)?;
-    let frame = pair_message(code, name, version, os).encode();
+    let frame = pair_message(code, who).encode();
     ws.send(Ws::text(frame))
         .await
         .map_err(|e| PairError::Unreachable(e.to_string()))?;
@@ -351,7 +349,15 @@ mod tests {
     #[test]
     fn the_pair_message_is_exactly_what_the_python_companion_sends() {
         assert_eq!(
-            pair_message("012345", "laptop", "0.1.0", "macos").encode(),
+            pair_message(
+                "012345",
+                &Who {
+                    computer: "laptop".into(),
+                    version: "0.1.0".into(),
+                    os: "macos".into(),
+                }
+            )
+            .encode(),
             r#"{"v":1,"type":"pair","data":{"code":"012345","companion":{"name":"laptop","version":"0.1.0","os":"macos"}}}"#
         );
     }
@@ -402,9 +408,11 @@ mod tests {
             server.port,
             &fixture_cert(pin),
             code,
-            "laptop",
-            "0.3.0",
-            "windows",
+            &Who {
+                computer: "laptop".into(),
+                version: "0.3.0".into(),
+                os: "windows".into(),
+            },
             LIMIT,
         )
         .await
