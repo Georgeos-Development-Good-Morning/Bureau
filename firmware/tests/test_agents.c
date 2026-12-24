@@ -462,26 +462,21 @@ static void test_app_lines(void)
                              UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_WEATHER, UI_TAB_SETTINGS};
     for (unsigned i = 0; i < sizeof(PC) / sizeof(PC[0]); i++) LINE(PC[i], false, "");
 
-    // What lives on the board.
+    // What lives on the board. Each app's own view words its line (tested there); this picks it.
     LINE(UI_TAB_SHOPPING, false, "Nothing to buy");
     ui_app_line(UI_TAB_SHOPPING, 7, s_line, sizeof(s_line));
     CHECK(strcmp(s_line, "7 to buy") == 0);
     g_ui.weather.valid = true;
     g_ui.weather.temp = -3.4f;
-    g_ui.weather.code = 73;
-    LINE(UI_TAB_WEATHER, false, "-3° Snow");
     g_ui.weather.code = -1;
     LINE(UI_TAB_WEATHER, false, "-3°");
 
     g_ui.have_stats = true;
     g_ui.stats.cpu_load = 23.4f;
     LINE(UI_TAB_SYSTEM, false, "CPU 23 %");
-    g_ui.stats.cpu_load = -1;
-    LINE(UI_TAB_SYSTEM, false, "");
     g_ui.caps = CAP_INTERNET;
-    LINE(UI_TAB_SYSTEM, false, "");  // announced, nothing sent: not "no internet"
     g_ui.internet_tick = 1;
-    LINE(UI_TAB_SYSTEM, true, "No internet");
+    LINE(UI_TAB_SYSTEM, true, "No internet");  // before the load: the computer is cut off
 
     g_ui.media.has_track = true;
     snprintf(g_ui.media.title, sizeof(g_ui.media.title), "Wait");
@@ -505,10 +500,7 @@ static void test_app_lines(void)
     LINE(UI_TAB_LIGHTS, false, "1 on");
 
     g_ui.transit.n_lines = 1;
-    g_ui.transit.lines[0].status = UI_LINE_UNKNOWN;
-    LINE(UI_TAB_TRANSIT, false, "");
-    g_ui.transit.lines[0].status = UI_LINE_NORMAL;
-    LINE(UI_TAB_TRANSIT, false, "Normal service");
+    snprintf(g_ui.transit.lines[0].id, sizeof(g_ui.transit.lines[0].id), "2");
     g_ui.transit.lines[0].status = UI_LINE_ALERT;
     LINE(UI_TAB_TRANSIT, true, "Disruption");
 
@@ -522,25 +514,13 @@ static void test_app_lines(void)
     g_ui.sites[0].state = UI_SITE_DOWN;
     LINE(UI_TAB_AGENDA, true, "1 down");
 
-    g_ui.github.prs = 3;
-    LINE(UI_TAB_GITHUB, false, "3 open PRs");
     g_ui.github.n_repos = 1;
-    g_ui.github.repos[0].ci_main = UI_CI_UNKNOWN;
-    g_ui.github.repos[0].prs_need_you = -1;
-    LINE(UI_TAB_GITHUB, false, "");
-    g_ui.github.repos[0].ci_main = UI_CI_SUCCESS;
-    LINE(UI_TAB_GITHUB, false, "CI passing");
-    g_ui.github.repos[0].prs_need_you = 1;
-    LINE(UI_TAB_GITHUB, false, "1 PR for you");
     g_ui.github.repos[0].ci_main = UI_CI_FAILURE;
     LINE(UI_TAB_GITHUB, true, "CI failing");
 
     g_ui.claude.n_sessions = 2;
     g_ui.claude.sessions[0].state = g_ui.claude.sessions[1].state = UI_CLAUDE_WORKING;
     LINE(UI_TAB_CLAUDE, false, "2 working");
-    g_ui.claude.sessions[0].state = UI_CLAUDE_INPUT;
-    g_ui.claude.sessions[1].state = UI_CLAUDE_DONE;
-    LINE(UI_TAB_CLAUDE, false, "Your turn");
     g_ui.claude.sessions[1].state = UI_CLAUDE_QUESTION;
     LINE(UI_TAB_CLAUDE, true, "Needs you");
 

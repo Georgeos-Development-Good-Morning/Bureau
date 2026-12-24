@@ -104,7 +104,7 @@ static ui_ambient_in_t inputs(void)
         .agenda = ui_tab_available(UI_TAB_AGENDA), .transit = ui_tab_available(UI_TAB_TRANSIT),
         .shopping = ui_tab_available(UI_TAB_SHOPPING), .transit_age_s = ui_transit_age_s(&g_ui, ui_model_now()),
         .next = ui_countdown_next(), .art = g_art.thumb.data != NULL,
-        .shop_count = shopping_count(), .shop_item = shopping_item,
+        .shop_count = shopping_count(), .shop_left = shopping_left(), .shop_item = shopping_item,
     };
     return in;
 }

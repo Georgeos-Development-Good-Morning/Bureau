@@ -175,6 +175,22 @@ static void test_units(void)
     CHECK_STR(v.ping.value, DASH);
 }
 
+// "No internet" on "All apps": only when the computer announced the capability and said so.
+static void test_offline(void)
+{
+    memset(&g_ui, 0, sizeof(g_ui));
+    g_ui.internet.online = 0;
+    CHECK(!ui_internet_offline(&g_ui));  // not announced
+    g_ui.caps = CAP_INTERNET;
+    CHECK(!ui_internet_offline(&g_ui));  // announced, nothing sent
+    g_ui.internet_tick = 1;
+    CHECK(ui_internet_offline(&g_ui));
+    g_ui.internet.online = -1;           // sent, but it can't tell
+    CHECK(!ui_internet_offline(&g_ui));
+    g_ui.internet.online = 1;
+    CHECK(!ui_internet_offline(&g_ui));
+}
+
 int main(void)
 {
     test_typical();
@@ -183,6 +199,7 @@ int main(void)
     test_bad_connection();
     test_speed_test();
     test_units();
+    test_offline();
     printf("internet view tests passed (%d checks)\n", checks);
     return 0;
 }

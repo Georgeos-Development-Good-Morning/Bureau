@@ -257,3 +257,9 @@ void ui_countdown_words(int days, char *buf, int n)
     else if (days == 1) snprintf(buf, n, "%s", "Tomorrow");
     else snprintf(buf, n, "In %d days", days);
 }
+
+void ui_to_buy_text(int left, char *buf, int n)
+{
+    if (left > 0) snprintf(buf, n, "%d to buy", left);
+    else snprintf(buf, n, "Nothing to buy");
+}

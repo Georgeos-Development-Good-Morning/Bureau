@@ -60,3 +60,6 @@ bool ui_wx_day_is_today(const ui_wx_view_t *v, int i);
 void ui_wx_day_label(const ui_wx_view_t *v, int i, char *buf, int n);
 // "7:10" or "07:10", and "AM" / "PM" in *ampm (NULL in 24 h), for minutes after midnight.
 void ui_wx_time_text(int minutes, bool h24, char *buf, int n, const char **ampm);
+
+// "All apps": "-3° Snow" ("-3°" when the conditions are unknown); "" without a forecast.
+void ui_weather_line(const ui_model_t *m, char *buf, int n);

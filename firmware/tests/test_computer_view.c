@@ -127,11 +127,32 @@ static void test_mood_and_last_seen(void)
     CHECK(v.state == UI_CV_WAITING && strcmp(v.pill, "Waiting for the computer") == 0 && v.m[0].pct == -1);
 }
 
+// "All apps": the CPU rounded as the meter rounds it; nothing while it is unknown.
+static void test_line(void)
+{
+    char b[32];
+    reset(0);
+    g_ui.stats.cpu_load = 23.4f;
+    ui_cv_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "CPU 23 %") == 0);
+    g_ui.stats.cpu_load = 99.6f;
+    ui_cv_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "CPU 100 %") == 0);
+    g_ui.stats.cpu_load = -1;
+    ui_cv_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "") == 0);
+    g_ui.stats.cpu_load = 50;
+    g_ui.have_stats = false;
+    ui_cv_line(&g_ui, b, sizeof(b));
+    CHECK(strcmp(b, "") == 0);
+}
+
 int main(void)
 {
     test_rounding_and_tone();
     test_which_meters();
     test_mood_and_last_seen();
+    test_line();
     printf("test_computer_view: %d checks passed\n", checks);
     return 0;
 }

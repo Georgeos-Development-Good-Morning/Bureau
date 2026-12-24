@@ -6,7 +6,10 @@
 
 #include "ui.h"  // UI_TAB_*
 #include "ui_age.h"
+#include "ui_claude_view.h"
+#include "ui_computer_view.h"
 #include "ui_github_view.h"
+#include "ui_internet_view.h"
 #include "ui_summary.h"
 #include "ui_text.h"
 #include "ui_transit_view.h"
@@ -133,64 +136,26 @@ static int agenda_line(char *buf, int n)
     return (int)strlen(buf);
 }
 
-static int github_line(char *buf, int n)
-{
-    const ui_github_t *g = &g_ui.github;
-    if (ui_github_failing(g, NULL) > 0) return snprintf(buf, n, "CI failing");
-    int prs = 0, passing = 0;
-    for (int i = 0; i < g->n_repos; i++) {
-        if (g->repos[i].prs_need_you > 0) prs += g->repos[i].prs_need_you;
-        passing += ui_github_repo_ci(&g->repos[i]) == UI_CI_SUCCESS;
-    }
-    if (prs) return snprintf(buf, n, prs == 1 ? "1 PR for you" : "%d PRs for you", prs);
-    if (g->n_repos) return passing == g->n_repos ? snprintf(buf, n, "CI passing") : 0;
-    return g->prs > 0 ? snprintf(buf, n, g->prs == 1 ? "1 open PR" : "%d open PRs", g->prs) : 0;
-}
-
-static int transit_line(char *buf, int n)
-{
-    if (ui_transit_alert(&g_ui) >= 0) return snprintf(buf, n, "Disruption");
-    if (!g_ui.set.on[SET_TRANSIT_METRO] || !g_ui.transit.n_lines) return 0;
-    for (int i = 0; i < g_ui.transit.n_lines; i++) {
-        if (g_ui.transit.lines[i].status != UI_LINE_NORMAL) return 0;
-    }
-    return snprintf(buf, n, "Normal service");
-}
-
-static int agents_line(char *buf, int n)
-{
-    if (ui_claude_waiting(false) >= 0) return snprintf(buf, n, "Needs you");
-    int working = 0;
-    for (int i = 0; i < g_ui.claude.n_sessions; i++) working += g_ui.claude.sessions[i].state == UI_CLAUDE_WORKING;
-    if (working) return snprintf(buf, n, "%d working", working);
-    return ui_claude_waiting(true) >= 0 ? snprintf(buf, n, "Your turn") : 0;
-}
-
 bool ui_app_line(int tab, int to_buy, char *buf, int n)
 {
     buf[0] = 0;
     // What lives on the board needs no computer.
     if (tab == UI_TAB_SHOPPING) {
-        if (to_buy > 0) snprintf(buf, n, "%d to buy", to_buy);
-        else snprintf(buf, n, "Nothing to buy");
+        ui_to_buy_text(to_buy, buf, n);
         return false;
     }
     if (tab == UI_TAB_WEATHER) {
-        if (!g_ui.weather.valid) return false;
-        ui_wx_view_t wv;
-        ui_weather_view_now(&g_ui, &wv);
-        if (!wv.cond_known) snprintf(buf, n, "%s", wv.temp);
-        else snprintf(buf, n, "%s %s", wv.temp, wv.cond);
+        ui_weather_line(&g_ui, buf, n);
         return false;
     }
     if (!g_ui.online) return false;
     switch (tab) {
     case UI_TAB_SYSTEM:
-        if ((g_ui.caps & CAP_INTERNET) && g_ui.internet_tick && g_ui.internet.online == 0) {
+        if (ui_internet_offline(&g_ui)) {
             snprintf(buf, n, "No internet");
             return true;
         }
-        if (g_ui.have_stats && g_ui.stats.cpu_load >= 0) snprintf(buf, n, "CPU %d %%", (int)(g_ui.stats.cpu_load + 0.5f));
+        ui_cv_line(&g_ui, buf, n);
         break;
     case UI_TAB_MUSIC:
         if (g_ui.media.has_track) snprintf(buf, n, "%s", g_ui.media.playing ? g_ui.media.title : "Paused");
@@ -202,9 +167,9 @@ bool ui_app_line(int tab, int to_buy, char *buf, int n)
         break;
     case UI_TAB_LIGHTS: ui_summary_lights_line(&g_ui, buf, n); break;
     case UI_TAB_AGENDA: agenda_line(buf, n); break;
-    case UI_TAB_GITHUB: github_line(buf, n); break;
-    case UI_TAB_TRANSIT: transit_line(buf, n); break;
-    case UI_TAB_CLAUDE: agents_line(buf, n); break;
+    case UI_TAB_GITHUB: ui_github_line(&g_ui.github, buf, n); break;
+    case UI_TAB_TRANSIT: ui_transit_line(&g_ui, buf, n); break;
+    case UI_TAB_CLAUDE: ui_claude_line(&g_ui.claude, ui_summary_agents_tile(), buf, n); break;
     default: break;
     }
     return ui_attention(tab);

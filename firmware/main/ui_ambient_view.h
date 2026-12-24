@@ -32,7 +32,7 @@ typedef struct {
     int transit_age_s;               // ui_transit_age_s()
     const ui_countdown_t *next;      // ui_countdown_next(): the soonest event
     bool art;                        // a cover thumbnail is loaded
-    int shop_count;                  // the shopping list (shopping_count / shopping_item)
+    int shop_count, shop_left;       // the shopping list (shopping_count, shopping_left, shopping_item)
     const shop_item_t *(*shop_item)(int index);
 } ui_ambient_in_t;
 

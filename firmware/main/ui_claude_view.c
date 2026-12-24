@@ -192,6 +192,21 @@ void ui_claude_tokens_view(const ui_claude_t *c, int view, time_t now, ui_claude
 }
 
 // ---- sessions ------------------------------------------------------------------------------
+// The tool asked for and how long it has been: "Bash · for 12 s", "4 min ago" (done); "" when
+// nothing is known. The row and Home's tile both say it this way.
+static void detail_text(const ui_claude_session_t *s, int st, int age, char *buf, int n)
+{
+    char d[24], when[48];
+    when[0] = 0;
+    if (age >= 0) {
+        ui_duration_text(d, sizeof(d), age, true);
+        if (st == UI_CLAUDE_DONE) snprintf(when, sizeof(when), "%s ago", d);
+        else snprintf(when, sizeof(when), "for %s", d);
+    }
+    if (st == UI_CLAUDE_PERMISSION && s->detail[0]) snprintf(buf, n, when[0] ? "%s · %s" : "%s%s", s->detail, when);
+    else snprintf(buf, n, "%s", when);
+}
+
 void ui_claude_row_view(const ui_claude_session_t *s, int age, bool online, bool show_pending,
                         ui_claude_row_view_t *v)
 {
@@ -209,17 +224,9 @@ void ui_claude_row_view(const ui_claude_session_t *s, int age, bool online, bool
     // Working: three dots; anything else: one.
     v->dots = st == UI_CLAUDE_WORKING ? 3 : 1;
 
-    // The detail line: the tool asked for, how long it has been, and which agent (last: it is
-    // the first thing a long line gives up).
-    char d[24], when[48], buf[80];
-    when[0] = 0;
-    if (age >= 0) {
-        ui_duration_text(d, sizeof(d), age, true);
-        if (st == UI_CLAUDE_DONE) snprintf(when, sizeof(when), "%s ago", d);
-        else snprintf(when, sizeof(when), "for %s", d);
-    }
-    if (st == UI_CLAUDE_PERMISSION && s->detail[0]) snprintf(buf, sizeof(buf), when[0] ? "%s · %s" : "%s%s", s->detail, when);
-    else snprintf(buf, sizeof(buf), "%s", when);
+    // The detail line, and which agent (last: it is the first thing a long line gives up).
+    char buf[80];
+    detail_text(s, st, age, buf, sizeof(buf));
     if (s->agent[0]) snprintf(v->detail, sizeof(v->detail), buf[0] ? "%s · %s" : "%s%s", buf, s->agent);
     else snprintf(v->detail, sizeof(v->detail), "%s", buf);
     v->detail_tone = v->blocked ? UI_CLAUDE_TONE_WARN : UI_CLAUDE_TONE_TEXT2;
@@ -253,4 +260,27 @@ void ui_claude_show_toast(bool ok, const char *project, const char *reason, char
 {
     if (ok) snprintf(buf, n, project[0] ? "Started · %s" : "Started%s", project);
     else snprintf(buf, n, reason[0] ? "Failed · %s" : "Failed%s", ui_reason_text(reason));
+}
+
+void ui_claude_tile_view(const ui_claude_session_t *s, int age, ui_claude_tile_view_t *v)
+{
+    memset(v, 0, sizeof(*v));
+    int st = s->state >= 0 && s->state < UI_CLAUDE_STATE_COUNT ? s->state : UI_CLAUDE_WORKING;
+    v->blocked = ui_claude_blocked(st);
+    v->caption = s->agent[0] ? s->agent : "Agent";
+    v->state = st == UI_CLAUDE_QUESTION ? "Question" : v->blocked ? "Approve?" : "Your turn";
+    v->project = s->project[0] ? s->project : NULL;
+    detail_text(s, st, age, v->detail, sizeof(v->detail));  // the agent is the caption
+}
+
+void ui_claude_line(const ui_claude_t *c, int tile, char *buf, int n)
+{
+    buf[0] = 0;
+    if (tile >= 0 && tile < c->n_sessions) {
+        snprintf(buf, n, "%s", ui_claude_blocked(c->sessions[tile].state) ? "Needs you" : "Your turn");
+        return;
+    }
+    int working = 0;
+    for (int i = 0; i < c->n_sessions; i++) working += c->sessions[i].state == UI_CLAUDE_WORKING;
+    if (working) snprintf(buf, n, "%d working", working);
 }

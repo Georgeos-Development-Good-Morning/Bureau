@@ -434,8 +434,7 @@ static void sheet_refresh(void)
 static void sheet_lines(void)
 {
     if (!s_sheet) return;
-    int to_buy = 0;
-    for (int i = 0; i < shopping_count(); i++) to_buy += !shopping_item(i)->done;
+    int to_buy = shopping_left();
     for (int tab = 1; tab < UI_TAB_COUNT; tab++) {
         if (!ui_tab_available(tab)) continue;
         char buf[UI_TITLE_LEN];

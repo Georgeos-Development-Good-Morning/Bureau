@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ui_model.h"
 #include "ui_types.h"
 
 #define UI_NET_STALE_S 30  // the message comes every 5 s while the screen is lit: older than this is grey
@@ -42,3 +43,7 @@ typedef struct {
 
 // `since_msg`: seconds since the message. `act`: the ledger's ACT_* for the speed test (ui_actions.h).
 void ui_internet_view(const ui_internet_t *d, int since_msg, int act, ui_internet_view_t *v);
+
+// The computer said it is offline (an `internet` message came, announced by its capability): "All
+// apps" says "No internet" on System. Nothing sent yet is not offline.
+bool ui_internet_offline(const ui_model_t *m);

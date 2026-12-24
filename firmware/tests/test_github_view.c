@@ -205,6 +205,43 @@ static void test_firmware(void)
     CHECK(ui_github_firmware("99999999999999999999.0", "0.1") == UI_GH_FW_UPDATE);
 }
 
+// "All apps": the same totals as the strip, so one unreadable repository makes "2+".
+static void test_line(void)
+{
+    char b[48];
+    reset();
+    CHECK(!ui_github_line(&g, b, sizeof(b)) && strcmp(b, "") == 0);
+    g.prs = 3;  // an older companion: its open PRs
+    CHECK(!ui_github_line(&g, b, sizeof(b)) && strcmp(b, "3 open PRs") == 0);
+    g.prs = 1;
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "1 open PR") == 0);
+    reset();
+    repo("a", UI_CI_UNKNOWN, UI_CI_UNKNOWN, -1, 0);
+    CHECK(!ui_github_line(&g, b, sizeof(b)) && strcmp(b, "") == 0);
+    g.repos[0].ci_main = UI_CI_SUCCESS;
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "CI passing") == 0);
+    g.repos[0].prs_need_you = 0;
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "CI passing") == 0);
+    g.repos[0].prs_need_you = 1;
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "1 PR for you") == 0);
+    repo("b", UI_CI_SUCCESS, UI_CI_UNKNOWN, 1, 0);
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "2 PRs for you") == 0);
+    repo("c", UI_CI_RUNNING, UI_CI_UNKNOWN, -1, 0);  // its PRs couldn't be read: not a complete total
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "2+ PRs for you") == 0);
+    CHECK(strcmp(sum(UI_GH_SUM_PRS).value, "2+") == 0);  // what the page's strip says
+    g.repos[0].prs_need_you = g.repos[1].prs_need_you = 0;
+    ui_github_line(&g, b, sizeof(b));
+    CHECK(strcmp(b, "") == 0);  // one still running: not "passing"
+    g.repos[1].ci_main = UI_CI_FAILURE;
+    CHECK(ui_github_line(&g, b, sizeof(b)) && strcmp(b, "CI failing") == 0);
+}
+
 int main(void)
 {
     test_page();
@@ -213,6 +250,7 @@ int main(void)
     test_tile();
     test_failing();
     test_firmware();
+    test_line();
     printf("test_github_view: %d checks passed\n", checks);
     return 0;
 }

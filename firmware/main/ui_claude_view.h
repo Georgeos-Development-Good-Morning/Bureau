@@ -125,3 +125,16 @@ void ui_claude_count_text(const ui_claude_t *c, bool online, char *buf, int n, b
 const char *ui_claude_empty_hint(bool ever_sessions, bool usage_known);
 // The toast for a Show's answer: "Started · bureau", "Failed · <reason>".
 void ui_claude_show_toast(bool ok, const char *project, const char *reason, char *buf, int n);
+
+// Home's agents tile for session `s`, waiting `age` seconds (-1 unknown).
+typedef struct {
+    const char *caption;  // which AI tool waits ("omp"), else "Agent"
+    const char *state;    // "Approve?", "Question", "Your turn"
+    bool blocked;         // a prompt or a question: warn colour, the dot pulses
+    const char *project;  // NULL when unknown (a dash)
+    char detail[80];      // the row's detail line without the agent: "Bash · for 12 s"
+} ui_claude_tile_view_t;
+void ui_claude_tile_view(const ui_claude_session_t *s, int age, ui_claude_tile_view_t *v);
+// "All apps": what Home's tile says when there is one (`tile`: ui_summary_agents_tile(), -1 none):
+// "Needs you" for a prompt or a question, "Your turn"; without a tile "2 working", or "".
+void ui_claude_line(const ui_claude_t *c, int tile, char *buf, int n);

@@ -96,6 +96,23 @@ static void test_refusals(void)
     CHECK(!shopping_refusal(SHOP_SAME, &why) && !shopping_refusal(SHOP_CHANGED, &why));
 }
 
+// What every place calls "to buy": the items not ticked off.
+static void test_left(void)
+{
+    saved_len = 0;
+    shopping_init(1);
+    CHECK(shopping_left() == 0);
+    char c1[] = "add\tMilk", c2[] = "add\tEggs", c3[] = "add\tTea";
+    shopping_command(c1);
+    shopping_command(c2);
+    shopping_command(c3);
+    CHECK(shopping_left() == 3);
+    shopping_toggle(shopping_item(1)->id);
+    CHECK(shopping_left() == 2 && shopping_count() == 3);
+    shopping_clear_done();
+    CHECK(shopping_left() == 2 && shopping_count() == 2);
+}
+
 int main(void)
 {
     shopping_init(1);
@@ -147,6 +164,7 @@ int main(void)
     test_list();
     test_ids_after_a_restart();
     test_refusals();
+    test_left();
     printf("shopping command tests passed (%d checks, %d saves)\n", checks, saves);
     return 0;
 }

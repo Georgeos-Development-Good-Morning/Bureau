@@ -25,6 +25,8 @@ typedef struct {
 void shopping_init(uint16_t first_id);
 int shopping_count(void);
 const shop_item_t *shopping_item(int index);
+// The items not ticked off: what Home, "All apps", Standby and the Shopping page call "to buy".
+int shopping_left(void);
 
 // What a command did.
 typedef enum {

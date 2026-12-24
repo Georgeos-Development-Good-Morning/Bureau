@@ -161,3 +161,26 @@ int ui_github_firmware(const char *latest, const char *board)
     }
     return UI_GH_FW_CURRENT;
 }
+
+bool ui_github_line(const ui_github_t *g, char *buf, int n)
+{
+    buf[0] = 0;
+    if (ui_github_failing(g, NULL) > 0) {
+        snprintf(buf, n, "CI failing");
+        return true;
+    }
+    ui_github_sum_t prs;
+    ui_github_sum(g, UI_GH_SUM_PRS, &prs);
+    if (g->n_repos && prs.known && strcmp(prs.value, "0") != 0) {
+        snprintf(buf, n, strcmp(prs.value, "1") == 0 ? "%s PR for you" : "%s PRs for you", prs.value);
+        return false;
+    }
+    if (g->n_repos) {
+        int passing = 0;
+        for (int i = 0; i < g->n_repos; i++) passing += ui_github_repo_ci(&g->repos[i]) == UI_CI_SUCCESS;
+        if (passing == g->n_repos) snprintf(buf, n, "CI passing");
+        return false;
+    }
+    if (g->prs > 0) snprintf(buf, n, g->prs == 1 ? "1 open PR" : "%d open PRs", g->prs);
+    return false;
+}

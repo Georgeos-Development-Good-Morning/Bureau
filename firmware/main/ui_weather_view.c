@@ -206,3 +206,13 @@ void ui_wx_day_label(const ui_wx_view_t *v, int i, char *buf, int n)
     if (ui_wx_day_is_today(v, i)) snprintf(buf, n, "Today");
     else snprintf(buf, n, "%.3s", ui_weekday(v->w->days[i].wday));
 }
+
+void ui_weather_line(const ui_model_t *m, char *buf, int n)
+{
+    buf[0] = 0;
+    if (!m->weather.valid) return;
+    ui_wx_view_t wv;
+    ui_weather_view_now(m, &wv);
+    if (!wv.cond_known) snprintf(buf, n, "%s", wv.temp);
+    else snprintf(buf, n, "%s %s", wv.temp, wv.cond);
+}

@@ -80,3 +80,6 @@ int ui_countdown_days(const ui_countdown_t *e, const struct tm *now);
 int ui_countdown_left(const ui_countdown_t *e);
 // "Today", "Tomorrow", "In 5 days"; "—" for unknown.
 void ui_countdown_words(int days, char *buf, int n);
+
+// The shopping list's open items as the Shopping page words them: "7 to buy", "Nothing to buy".
+void ui_to_buy_text(int left, char *buf, int n);

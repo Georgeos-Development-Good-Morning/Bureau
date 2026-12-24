@@ -118,7 +118,7 @@ How the board's own connection reads, worked out from what the radio says (conne
 _Avoid_: signal logic, RSSI thresholds
 
 **Summary**:
-What an app says about itself in more than one place (Home's tile, "All apps", the status line, a page header): how many lights are on (only of those that can say; never "0 on" when none can), how many websites are down, whether Home has an agents tile. Answered once, in `ui_summary.c`, so the numbers cannot disagree.
+What an app says about itself in more than one place (Home's tile, "All apps", the status line, a page header): how many lights are on (only of those that can say; never "0 on" when none can), how many websites are down, whether Home has an agents tile. Answered once, in `ui_summary.c`, so the numbers cannot disagree. Every other "All apps" line comes from its app's own view (`ui_github_line`, `ui_transit_line`, `ui_cv_line`, `ui_weather_line`, `ui_internet_offline`, `ui_claude_line`, which says what Home's agents tile says), and the shopping list's open items are `shopping_left()`, worded "to buy" everywhere; `ui_app_line` only picks the line.
 _Avoid_: counter, badge logic
 
 **Top layer**:
@@ -130,7 +130,7 @@ How a light reads on the board, worked out from the light in the model and its t
 _Avoid_: light state, light model, card logic
 
 **Claude view**:
-How the Agents page reads, worked out from the `claude` message in the model, the ages the page advanced and the time now: each meter's texts, value and tone and the forecast under it, the token chart's bars and day letters, each session row's chip, detail line and Show button, the header's count, the empty state's hint and a Show's toast. The page only paints it. Pure, in `ui_claude_view.c`.
+How the Agents page reads, worked out from the `claude` message in the model, the ages the page advanced and the time now: each meter's texts, value and tone and the forecast under it, the token chart's bars and day letters, each session row's chip, detail line and Show button, the header's count, the empty state's hint and a Show's toast; also Home's agents tile (the row's detail line without the agent, which is its caption) and the Agents line on "All apps". The page and the tile only paint it. Pure, in `ui_claude_view.c`.
 _Avoid_: usage logic, agents model
 
 **Ambient view**:

@@ -56,8 +56,9 @@ bool ui_attention(int tab);
 const char *ui_attention_text(int *tab);
 
 // What an app would say if you opened it, in a few words for "All apps" ("7 to buy", "3 on",
-// "CI failing"); "" when it has nothing to say or the computer it needs is away. `to_buy`: the
-// shopping list's open items. True when the line is a problem (its dot's colour).
+// "CI failing"); "" when it has nothing to say or the computer it needs is away. Each app's own
+// view words its line (ui_github_line, ui_transit_line, ui_cv_line, ...): this only picks it.
+// `to_buy`: shopping_left(). True when the line is a problem (its dot's colour).
 bool ui_app_line(int tab, int to_buy, char *buf, int n);
 
 // Implemented by ui_nav.c on the board and in the simulator, and by the host tests: shown (its

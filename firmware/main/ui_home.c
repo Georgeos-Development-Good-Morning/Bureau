@@ -21,6 +21,7 @@
 #include "ui_actions.h"
 #include "ui_internal.h"
 #include "ui_wifi_view.h"
+#include "ui_claude_view.h"
 #include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
@@ -595,31 +596,21 @@ static void claude_refresh(void)
         return;
     }
     ui_pal_t p = s_tile[T_CLAUDE].pal;
-    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    bool perm = ui_claude_blocked(s->state);
+    ui_claude_tile_view_t v;
+    ui_claude_tile_view(&g_ui.claude.sessions[i], ui_claude_age(g_ui.claude.sessions[i].age_s), &v);
+    bool perm = v.blocked;
     // Aurora's tile is the identity colour already: the words stay white, the dot says it.
     uint32_t c = TK.fill_tiles ? p.fg : perm ? TK.warn : TK.id[UI_ID_CLAUDE];
-    set_text(s_cl_caption, s->agent[0] ? s->agent : "Agent");  // which AI tool is waiting
-    set_text(s_cl_state, s->state == UI_CLAUDE_QUESTION ? "Question"
-                         : perm                         ? "Approve?"
-                                                        : "Your turn");
+    set_text(s_cl_caption, v.caption);
+    set_text(s_cl_state, v.state);
     ui_text_color(s_cl_state, c);
     ui_bg(s_cl_dot, TK.fill_tiles ? (perm ? TK.warn : p.fg) : c);
     if (TK.fill_tiles) {
         lv_obj_set_style_border_width(s_cl_dot, perm ? 2 : 0, 0);
         lv_obj_set_style_border_color(s_cl_dot, UI_HEX(p.fg), 0);
     }
-    if (s->project[0]) ui_value_text(s_cl_project, s->project, p.fg);
-    else ui_value_text(s_cl_project, NULL, p.fg);
-    char d[24], buf[64];
-    int age = ui_claude_age(s->age_s);
-    d[0] = 0;
-    if (age >= 0) ui_duration_text(d, sizeof(d), age, true);
-    if (perm && s->detail[0] && d[0]) snprintf(buf, sizeof(buf), "%s · %s", s->detail, d);
-    else if (perm && s->detail[0]) snprintf(buf, sizeof(buf), "%s", s->detail);
-    else if (d[0]) snprintf(buf, sizeof(buf), "for %s", d);
-    else buf[0] = 0;
-    set_text(s_cl_detail, buf);
+    ui_value_text(s_cl_project, v.project, p.fg);
+    set_text(s_cl_detail, v.detail);
     ui_pulse(s_cl_dot, perm && s_shown && !ui_dnd_active(), UI_DUR_PULSE);
 }
 
@@ -920,10 +911,10 @@ static void shopping_place(void)
 
 static void shopping_refresh(void)
 {
-    int total = shopping_count(), left = 0;
-    for (int i = 0; i < total; i++) left += !shopping_item(i)->done;
-    char buf[48];
-    if (left) snprintf(buf, sizeof(buf), "%s · %d %s", "Shopping", left, "left");
+    int total = shopping_count(), left = shopping_left();
+    char buf[48], words[24];
+    ui_to_buy_text(left, words, sizeof(words));
+    if (left) snprintf(buf, sizeof(buf), "%s · %s", "Shopping", words);
     else snprintf(buf, sizeof(buf), "%s", "Shopping");
     set_text(s_sh_caption, buf);
     int rows = s_sh_cols * s_sh_per_col;

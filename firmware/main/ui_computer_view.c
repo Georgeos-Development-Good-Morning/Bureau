@@ -143,3 +143,10 @@ float ui_disk_pct(const ui_stats_t *s)
     float p = 100.0f * s->disk_used_gb / s->disk_total_gb;
     return p > 100 ? 100 : p;
 }
+
+void ui_cv_line(const ui_model_t *m, char *buf, int n)
+{
+    buf[0] = 0;
+    int cpu = m->have_stats ? ui_cv_round(m->stats.cpu_load) : -1;
+    if (cpu >= 0) snprintf(buf, n, "CPU %d %%", cpu);
+}
