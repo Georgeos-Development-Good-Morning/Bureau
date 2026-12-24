@@ -137,24 +137,27 @@ int main(void)
     oc_dialog_woke(&d, 9000);                                               // the screen woke: arm again
     CHECK(!oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS - 1, false));
     CHECK(oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS, false));
-    oc_dialog_press(&d, 9000 + OC_ARM_MS, true);
-    oc_dialog_release(&d);
+    ui_press_down(&d.press, 9000 + OC_ARM_MS, OC_ARM_MS, true);
+    ui_press_up(&d.press);
     CHECK(!oc_dialog_click(&d, false));
-    oc_dialog_press(&d, 9000 + OC_ARM_MS - 1, false);
+    ui_press_down(&d.press, 9000 + OC_ARM_MS - 1, OC_ARM_MS, false);
     CHECK(oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS + 1, false));
-    oc_dialog_release(&d);
+    ui_press_up(&d.press);
     CHECK(!oc_dialog_click(&d, false));  // holding across the delay is not an Allow
-    oc_dialog_press(&d, 9000 + OC_ARM_MS, false);
-    oc_dialog_release(&d);
+    ui_press_down(&d.press, 9000 + OC_ARM_MS, OC_ARM_MS, false);
+    ui_press_up(&d.press);
     CHECK(oc_dialog_click(&d, false) && !oc_dialog_click(&d, false));
-    oc_dialog_press(&d, 10000, false);
-    oc_dialog_cancel_press(&d);
-    oc_dialog_release(&d);
+    ui_press_down(&d.press, 10000, OC_ARM_MS, false);
+    ui_press_cancel(&d.press);
+    ui_press_up(&d.press);
     CHECK(!oc_dialog_click(&d, false));
     CHECK(!oc_dialog_should_close(&d, true));                               // still asking: stays
     CHECK(oc_dialog_should_close(&d, false));                               // timed out or answered elsewhere
     oc_dialog_close(&d);
     CHECK(!oc_dialog_keeps_screen_lit(&d) && !oc_dialog_allow_counts(&d, 20000, false));
+    ui_press_down(&d.press, 20000, OC_ARM_MS, false);  // a press that slips through once it is down
+    ui_press_up(&d.press);
+    CHECK(!oc_dialog_click(&d, false));
     // The tick clock may wrap while the dialog is up.
     oc_dialog_open(&d, 0xFFFFFFFFu - 100);
     CHECK(!oc_dialog_allow_counts(&d, 100, false));                         // 201 ms later

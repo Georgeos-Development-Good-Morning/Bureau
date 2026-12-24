@@ -97,9 +97,8 @@ void oc_dialog_woke(oc_dialog_t *d, uint32_t now);
 // Does a tap on Allow count? Not while the screen is asleep or in the arming delay: the touch that
 // wakes a dark screen (or lands as the dialog appears) is not a decision. Deny always counts.
 bool oc_dialog_allow_counts(const oc_dialog_t *d, uint32_t now, bool screen_asleep);
-void oc_dialog_press(oc_dialog_t *d, uint32_t now, bool screen_asleep);
-void oc_dialog_release(oc_dialog_t *d);
-void oc_dialog_cancel_press(oc_dialog_t *d);
+// Allow's press is `press`, guarded like any button that comes up by itself (ui_press_guard with
+// OC_ARM_MS); its click counts once, and only while the dialog is up.
 bool oc_dialog_click(oc_dialog_t *d, bool screen_asleep);
 // Poll result: the dialog should go away because the board stopped asking (timed out, or
 // answered from another place).

@@ -26,6 +26,9 @@ const char *ui_month(int mon);
 // another day. -1 when month/day is not a date.
 int ui_date_wday(const struct tm *today, int month, int day);
 
+// A time of day: "09:41" in 24 h; "9:41" in 12 h with *ampm "AM" / "PM" (NULL in 24 h; `ampm`
+// may be NULL). Every clock time the board shows is written by this.
+void ui_time_text(char *buf, int n, int hour, int min, bool h24, const char **ampm);
 // "9:41" / "21:41" (no AM/PM) for that time, in 24 h or 12 h; false while the clock is not set
 // (then "--:--").
 bool ui_clock_format(char *buf, int n, const struct tm *tm, bool h24);
@@ -64,6 +67,7 @@ const char *ui_greeting(const struct tm *tm);
 const char *ui_reason_text(const char *error);
 
 // The board's clock: the local date as yyyymmdd, minutes after midnight, weekday. !set: no clock yet.
+// `.set` is the one test of "the clock is set" (tm may be NULL: not set).
 typedef struct {
     bool set;
     int ymd, minutes, wday;
@@ -72,7 +76,7 @@ ui_clock_t ui_clock_of(const struct tm *tm);
 ui_clock_t ui_clock_now(void);
 
 // Days from `now` to a countdown's date: counted from the date when the board's clock is set (`now`
-// is not NULL, tm_year >= 120) and the event came with a full date, else the days the computer
+// is set: ui_clock_of(now).set) and the event came with a full date, else the days the computer
 // sent (< 0: unknown). An event whose date has passed is -1 (unknown), not a negative number.
 // So "Today" and "Tomorrow" turn over at the board's midnight, not at the next message.
 int ui_countdown_days(const ui_countdown_t *e, const struct tm *now);

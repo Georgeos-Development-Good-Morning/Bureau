@@ -8,18 +8,6 @@
 
 #define DASH "\xE2\x80\x94"
 
-void ui_wx_time_text(int minutes, bool h24, char *buf, int n, const char **ampm)
-{
-    int h = minutes / 60, m = minutes % 60;
-    if (h24) {
-        snprintf(buf, n, "%02d:%02d", h, m);
-        *ampm = NULL;
-    } else {
-        snprintf(buf, n, "%d:%02d", h % 12 ? h % 12 : 12, m);
-        *ampm = h < 12 ? "AM" : "PM";
-    }
-}
-
 // One day's figures, from the top-level fields (the first day) or an entry of the week.
 typedef struct {
     float high, low, uv, rain_mm;
@@ -130,7 +118,7 @@ static void details(const ui_weather_t *w, bool imperial, bool h24, int minutes,
         snprintf(d[UI_WXD_SUN].caption, sizeof(d[0].caption), "%s", cap);
         if (at >= 0) {
             const char *ampm;
-            ui_wx_time_text(at, h24, d[UI_WXD_SUN].value, sizeof(d[0].value), &ampm);
+            ui_time_text(d[UI_WXD_SUN].value, sizeof(d[0].value), at / 60, at % 60, h24, &ampm);
             snprintf(d[UI_WXD_SUN].unit, sizeof(d[0].unit), "%s", ampm ? ampm : "");
         }
     }

@@ -410,25 +410,6 @@ static void ask_allow_cb(lv_event_t *e)
     if (oc_dialog_click(&s_ask_dlg, s_screen.asleep)) ask_answer(true);
 }
 
-static void ask_press_cb(lv_event_t *e)
-{
-    switch (lv_event_get_code(e)) {
-    case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_screen.asleep); break;
-    case LV_EVENT_RELEASED: {
-        if (s_ask_allow && !ui_release_inside(s_ask_allow)) {
-            oc_dialog_cancel_press(&s_ask_dlg);
-            break;
-        }
-        oc_dialog_release(&s_ask_dlg);
-        break;
-    }
-    case LV_EVENT_PRESS_LOST:
-    case LV_EVENT_SCROLL_BEGIN:
-    case LV_EVENT_DEFOCUSED:
-    case LV_EVENT_DELETE: oc_dialog_cancel_press(&s_ask_dlg); break;
-    default: break;
-    }
-}
 static void ask_deny_cb(lv_event_t *e) { (void)e; ask_answer(false); }
 
 static void ask_tick(lv_timer_t *t)
@@ -503,8 +484,7 @@ static void ask_build(void)
     lv_obj_set_width(deny, 200);
     s_ask_allow = ui_button(row, s_ask_github ? "Install" : "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
     lv_obj_set_width(s_ask_allow, 200);
-    lv_obj_remove_flag(s_ask_allow, LV_OBJ_FLAG_PRESS_LOCK);
-    lv_obj_add_event_cb(s_ask_allow, ask_press_cb, LV_EVENT_ALL, NULL);
+    ui_press_guard(s_ask_allow, &s_ask_dlg.press, OC_ARM_MS);  // the touch that raised or woke it is no answer
 }
 
 void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb)

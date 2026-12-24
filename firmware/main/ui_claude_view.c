@@ -18,15 +18,12 @@ static void reset_text(char *buf, int n, int until, time_t now, bool h24)
     time_t at = now + until;
     struct tm tm;
     localtime_r(&at, &tm);
-    if (until > 24 * 3600 && tm.tm_year >= 120) {
-        char wd[4];
+    if (until > 24 * 3600 && ui_clock_of(&tm).set) {
+        char wd[4], t[16];
+        const char *ampm;
         snprintf(wd, sizeof(wd), "%s", ui_weekday(tm.tm_wday));  // "Wed"
-        if (h24) {
-            snprintf(buf, n, "Resets %s %02d:%02d", wd, tm.tm_hour, tm.tm_min);
-        } else {
-            int h = tm.tm_hour % 12;
-            snprintf(buf, n, "Resets %s %d:%02d %s", wd, h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
-        }
+        ui_time_text(t, sizeof(t), tm.tm_hour, tm.tm_min, h24, &ampm);
+        snprintf(buf, n, "Resets %s %s%s%s", wd, t, ampm ? " " : "", ampm ? ampm : "");
         return;
     }
     char d[24];
@@ -41,15 +38,12 @@ static bool clock_time_text(char *buf, int n, int until, time_t now, bool h24)
     struct tm tm, today;
     localtime_r(&at, &tm);
     localtime_r(&now, &today);
-    if (tm.tm_year < 120) return false;
-    char wd[16] = "";
+    if (!ui_clock_of(&tm).set) return false;
+    char wd[16] = "", t[16];
+    const char *ampm;
     if (tm.tm_yday != today.tm_yday || tm.tm_year != today.tm_year) snprintf(wd, sizeof(wd), "%.3s ", ui_weekday(tm.tm_wday));
-    if (h24) {
-        snprintf(buf, n, "%s~%02d:%02d", wd, tm.tm_hour, tm.tm_min);
-    } else {
-        int h = tm.tm_hour % 12;
-        snprintf(buf, n, "%s~%d:%02d %s", wd, h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
-    }
+    ui_time_text(t, sizeof(t), tm.tm_hour, tm.tm_min, h24, &ampm);
+    snprintf(buf, n, "%s~%s%s%s", wd, t, ampm ? " " : "", ampm ? ampm : "");
     return true;
 }
 
@@ -181,7 +175,7 @@ void ui_claude_tokens_view(const ui_claude_t *c, int view, time_t now, ui_claude
         struct tm tm;
         time_t at = now - (time_t)(UI_CLAUDE_DAYS - 1 - i) * 86400;
         localtime_r(&at, &tm);
-        if (tm.tm_year >= 120) snprintf(v->day[i], sizeof(v->day[i]), "%c", ui_weekday(tm.tm_wday)[0]);
+        if (ui_clock_of(&tm).set) snprintf(v->day[i], sizeof(v->day[i]), "%c", ui_weekday(tm.tm_wday)[0]);
         else if (last) snprintf(v->day[i], sizeof(v->day[i]), "%s", "now");
         else snprintf(v->day[i], sizeof(v->day[i]), "%dd", UI_CLAUDE_DAYS - 1 - i);
         v->day_tone[i] = last ? UI_CLAUDE_TONE_TEXT : UI_CLAUDE_TONE_TEXT3;

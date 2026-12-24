@@ -108,6 +108,19 @@ static void test_text(void)
     CHECK(ui_clock_format(b, sizeof(b), &t, true) && strcmp(b, "00:07") == 0);
     t = at(1970, 9, 41, 4);
     CHECK(!ui_clock_format(b, sizeof(b), &t, true) && strcmp(b, "--:--") == 0);
+    // Every time of day: with AM/PM apart in 12 h, none in 24 h.
+    const char *ampm = "x";
+    ui_time_text(b, sizeof(b), 9, 5, true, &ampm);
+    CHECK(strcmp(b, "09:05") == 0 && ampm == NULL);
+    ui_time_text(b, sizeof(b), 0, 7, false, &ampm);
+    CHECK(strcmp(b, "12:07") == 0 && strcmp(ampm, "AM") == 0);
+    ui_time_text(b, sizeof(b), 12, 0, false, &ampm);
+    CHECK(strcmp(b, "12:00") == 0 && strcmp(ampm, "PM") == 0);
+    ui_time_text(b, sizeof(b), 23, 59, false, NULL);
+    CHECK(strcmp(b, "11:59") == 0);
+    CHECK(!ui_clock_of(NULL).set && !ui_clock_of(&t).set);
+    t = at(2020, 0, 0, 3);
+    CHECK(ui_clock_of(&t).set);
 
     // Night hours (menuconfig: 23 to 7 in the host build) span midnight; mornings are 6 to 10.
     CHECK(ui_night_hour(23) && ui_night_hour(0) && ui_night_hour(6) && !ui_night_hour(7) && !ui_night_hour(22));

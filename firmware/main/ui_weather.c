@@ -108,7 +108,7 @@ static void hero_refresh(const ui_wx_view_t *wv)
     if (w->updated >= 0) {
         char t[16];
         const char *ampm;
-        ui_wx_time_text(w->updated, wv->h24, t, sizeof(t), &ampm);
+        ui_time_text(t, sizeof(t), w->updated / 60, w->updated % 60, wv->h24, &ampm);
         snprintf(buf, sizeof(buf), "Updated %s%s%s", t, ampm ? " " : "", ampm ? ampm : "");
         set_text(s_updated, buf);
     }

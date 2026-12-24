@@ -16,7 +16,7 @@ void ui_ambient_date(const ui_ambient_in_t *in, const struct tm *tm, const char 
                      char *line2, int n2)
 {
     line2[0] = 0;
-    if (tm->tm_year < 120) {
+    if (!ui_clock_of(tm).set) {
         snprintf(line1, n1, "%s", "Setting the clock...");
         return;
     }

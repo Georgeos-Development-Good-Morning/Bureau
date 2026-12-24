@@ -177,7 +177,7 @@ static void clock_refresh(void)
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    if (tm.tm_year < 120) {  // the clock is not set yet (no SNTP)
+    if (!ui_clock_of(&tm).set) {  // no SNTP yet
         set_text(s_time, "--:--");
         ui_text_color(s_time, TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.text3);
         set_text(s_greet, "Setting the clock...");
@@ -187,15 +187,10 @@ static void clock_refresh(void)
     }
     ui_text_color(s_time, s_tile[T_CLOCK].pal.fg);
     char buf[48];
-    if (g_ui.set.on[SET_CLOCK_24H]) {
-        snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        ui_show(s_ampm, false);
-    } else {
-        int h = tm.tm_hour % 12;
-        snprintf(buf, sizeof(buf), "%d:%02d", h ? h : 12, tm.tm_min);
-        set_text(s_ampm, tm.tm_hour < 12 ? "AM" : "PM");
-        ui_show(s_ampm, true);
-    }
+    const char *ampm;
+    ui_time_text(buf, sizeof(buf), tm.tm_hour, tm.tm_min, g_ui.set.on[SET_CLOCK_24H], &ampm);
+    if (ampm) set_text(s_ampm, ampm);
+    ui_show(s_ampm, ampm != NULL);
     set_text(s_time, buf);
     // A wide clock tile (bare boards) centres the block instead of leaving the right half empty.
     int x0 = 0;

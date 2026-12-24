@@ -72,21 +72,21 @@ static lv_obj_t *button_row(lv_obj_t *card, const char *name, const char *btn, l
     return b;
 }
 
-// "14:03:22" in the clock format chosen in Settings.
+// "14:03:22" in the clock format chosen in Settings (no AM/PM: the seconds are what is checked).
 static void hms(char *buf, int n, time_t t)
 {
     struct tm tm;
     localtime_r(&t, &tm);
-    int h = tm.tm_hour;
-    if (!g_ui.set.on[SET_CLOCK_24H]) h = h % 12 ? h % 12 : 12;
-    snprintf(buf, n, g_ui.set.on[SET_CLOCK_24H] ? "%02d:%02d:%02d" : "%d:%02d:%02d", h, tm.tm_min, tm.tm_sec);
+    char hm[16];
+    ui_time_text(hm, sizeof(hm), tm.tm_hour, tm.tm_min, g_ui.set.on[SET_CLOCK_24H], NULL);
+    snprintf(buf, n, "%s:%02d", hm, tm.tm_sec);
 }
 
 static bool system_time_set(time_t now)
 {
     struct tm tm;
     localtime_r(&now, &tm);
-    return tm.tm_year >= 120;
+    return ui_clock_of(&tm).set;
 }
 
 // ---- refresh ----------------------------------------------------------------------------------
