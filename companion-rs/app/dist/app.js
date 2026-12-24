@@ -456,9 +456,12 @@ function lightName(ui, id) {
   return l ? l.name : id;
 }
 
-function layoutEdit(ui) {
+/** The draft as the companion takes it; `latest`: with each group's name as last typed, also
+ * while its review is still on the way (the save's own review refuses one the rules don't take). */
+function layoutEdit(ui, latest) {
+  const nameOf = (g) => (latest && g.typed != null ? g.typed : g.name);
   return {
-    groups: ui.groups.map((g) => ({ id: g.id, name: g.name, members: g.members.slice() })),
+    groups: ui.groups.map((g) => ({ id: g.id, name: nameOf(g), members: g.members.slice() })),
     order: ui.order.slice(),
     hidden: ui.order.filter((id) => ui.hidden.has(id)),
   };
@@ -510,7 +513,14 @@ async function drawLayout(ui, focusKey) {
   try {
     v = await reviewLayout(ui);
   } catch (e) {
-    if (asked === ui.asked) say(ui.line, errorText(e), "err");
+    if (asked !== ui.asked || layoutUi !== ui) return;
+    say(ui.line, errorText(e), "err");
+    // what was drawn stays; with nothing drawn yet, a way to ask again
+    if (!ui.verdict) {
+      ui.list.replaceChildren(
+        h("div", "card", h("div", "empty", "The layout couldn't be read."), button("Try again", () => drawLayout(ui, focusKey)))
+      );
+    }
     return;
   }
   if (asked !== ui.asked || layoutUi !== ui) return;
@@ -646,6 +656,7 @@ function groupBox(ui, g, v) {
   name.addEventListener("input", async () => {
     const n = ++asked;
     const typed = name.value;
+    g.typed = typed; // a Save before the review is back saves this, not the name before it
     const edit = layoutEdit(ui);
     const mine = edit.groups.find((x) => x.id === g.id);
     if (mine) mine.name = typed;
@@ -668,7 +679,10 @@ function groupBox(ui, g, v) {
   });
   name.addEventListener("change", () => {
     // no rebuild here: it would swallow the click that caused the blur
-    if (bad) name.value = g.name;
+    if (bad) {
+      name.value = g.name;
+      g.typed = null;
+    }
     bad = false;
     say(problem, "");
   });
@@ -813,7 +827,7 @@ function layoutEditor() {
           say(ui.line, ui.cut, "err");
           return Promise.resolve();
         }
-        const layout = layoutEdit(ui);
+        const layout = layoutEdit(ui, true);
         // the companion's rules first, so the refusal is in the page's words
         return run(b, ui.line, "review_light_layout", { layout, newGroup: null, base: ui.base }, async (v) => {
           if (v.refused) {

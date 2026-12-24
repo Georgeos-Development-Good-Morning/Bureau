@@ -513,11 +513,25 @@ fn id_problem(id: &str) -> Option<String> {
     }
 }
 
-fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
-    let ids = |list: &[String], what: &str| -> Result<(), String> {
+/// How long `edit`'s lists may be, checked before anything is built from them.
+fn check_sizes(edit: &LayoutEdit) -> Result<(), String> {
+    if edit.groups.len() > MAX_LIST {
+        return Err("too many groups".into());
+    }
+    let lists = [(&edit.order, "order"), (&edit.hidden, "hidden")]
+        .into_iter()
+        .chain(edit.groups.iter().map(|g| (&g.members, "members")));
+    for (list, what) in lists {
         if list.len() > MAX_LIST {
             return Err(format!("{what} is too long"));
         }
+    }
+    Ok(())
+}
+
+fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
+    check_sizes(edit)?;
+    let ids = |list: &[String], what: &str| -> Result<(), String> {
         for id in list {
             if id.is_empty() || !takes_id(id) {
                 return Err(format!("{what} has an id the board can't keep"));
@@ -525,9 +539,6 @@ fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
         }
         Ok(())
     };
-    if edit.groups.len() > MAX_LIST {
-        return Err("too many groups".into());
-    }
     ids(&edit.order, "order")?;
     ids(&edit.hidden, "hidden")?;
     for g in &edit.groups {

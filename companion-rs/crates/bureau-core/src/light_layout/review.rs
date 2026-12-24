@@ -4,7 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{LayoutEdit, MAX_MEMBERS, STALE_NOTE, apply_layout, id_problem, name_problem};
+use super::{
+    LayoutEdit, MAX_MEMBERS, STALE_NOTE, apply_layout, check_sizes, id_problem, name_problem,
+};
 use crate::board_slots;
 use crate::config;
 use crate::lights::MAX_LIGHTS;
@@ -61,13 +63,15 @@ pub struct LayoutReview {
 }
 
 /// `edit` over the lights of `text` (config.toml as it is now). `base` is the fingerprint the
-/// draft began from. Err: the file can't be read as a config, so there is nothing to lay out.
+/// draft began from. Err: the file can't be read as a config, so there is nothing to lay out, or
+/// the edit's lists are longer than any layout (checked before anything is built from them).
 pub fn review(
     text: &str,
     edit: &LayoutEdit,
     new_group: Option<&NewGroup>,
     base: Option<&str>,
 ) -> Result<LayoutReview, String> {
+    check_sizes(edit)?;
     let cfg = config::parse(text).map_err(|e| e.to_string())?;
     let lights = cfg.lights().0;
     let now = cfg.light_layout().map(|l| l.fingerprint()).ok();
@@ -263,6 +267,31 @@ mod tests {
         let r = review(FILE, &LayoutEdit::default(), None, None).unwrap();
         assert_eq!(ids(&r), ["a", "b", "c"]);
         assert!(r.entries.iter().all(|e| e.on_board));
+    }
+
+    /// Lists longer than any layout are refused before anything is built from them.
+    #[test]
+    fn an_edit_too_long_for_any_layout_is_refused_first() {
+        let many = |n: usize| (0..n).map(|i| format!("x{i}")).collect::<Vec<_>>();
+        let order = LayoutEdit {
+            order: many(100_000),
+            ..LayoutEdit::default()
+        };
+        assert_eq!(
+            review(FILE, &order, None, None).err().as_deref(),
+            Some("order is too long")
+        );
+        let members = LayoutEdit {
+            groups: vec![LightGroup {
+                members: many(65),
+                ..group("room", "Room", &[])
+            }],
+            ..LayoutEdit::default()
+        };
+        assert_eq!(
+            review(FILE, &members, None, None).err().as_deref(),
+            Some("members is too long")
+        );
     }
 
     #[test]
