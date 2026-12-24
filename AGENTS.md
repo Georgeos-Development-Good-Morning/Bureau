@@ -59,8 +59,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 - Something drawn over the pages (a dialog, a progress screen, a question): a layer in `ui_layers.c`
   (which may open over which, which it closes), its root through `ui_overlays.c`; never
   `lv_obj_move_foreground` by hand. A number or text that two places show (lights on, websites down,
-  the computer's meters, today's weather, a countdown's days): its view (`ui_summary.c`,
-  `ui_computer_view.c`, `ui_weather_view.c`, `ui_countdown_days` in `ui_text.c`), asked by every
+  the computer's meters, today's weather, a countdown's days, the board's own Wi-Fi): its view (`ui_summary.c`,
+  `ui_computer_view.c`, `ui_weather_view.c`, `ui_wifi_view.c`, `ui_countdown_days` in `ui_text.c`), asked by every
   place; a value asked for on the board and awaiting the computer (Music's seek, volume): `ui_pending.c`;
   a tap on an item of a list a message can reorder: hold its id on the press, look it up on the click (`ui_held.c`).
   Each is pure with a host test; the sim's scenarios show it.

@@ -19,6 +19,7 @@
 #include "board_caps.h"
 #include "net.h"
 #include "ui_internal.h"
+#include "ui_wifi_view.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
@@ -94,10 +95,12 @@ static void slow_refresh(void)
     if (!s_root) return;
     char buf[64];
     if (s_wifi) {
-        const char *ip = net_ip();
-        if (net_connected() && ip && ip[0]) {
-            snprintf(buf, sizeof(buf), "%d dBm · %s", net_rssi(), ip);
-            ui_value_text(s_wifi, buf, TK.text2);
+        char ssid[NET_SSID_LEN];
+        net_ssid(ssid, sizeof(ssid));
+        ui_wifi_view_t w;
+        ui_wifi_view(net_connected(), ssid, net_rssi(), net_ip(), &w);
+        if (w.on) {
+            ui_value_text(s_wifi, w.numbers, TK.text2);
         } else {
             ui_value_text(s_wifi, "Not connected", TK.warn);
         }

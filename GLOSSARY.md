@@ -113,6 +113,10 @@ _Avoid_: stats logic, load model
 What the forecast says about today, worked out from the forecast, the board's clock and the units: today's entry (found by date, so after midnight it is the new day, and "—" when the forecast has none, never yesterday's), the hour that is "Now" (the latest entry not after the current hour), the next sun event, and every text (units, unknown conditions as "—"). Home's tile, Standby, the Weather page and "All apps" only paint it. Without a clock the first entry is today. Pure, in `ui_weather_view.c`.
 _Avoid_: forecast logic, weather model
 
+**Wi-Fi view**:
+How the board's own connection reads, worked out from what the radio says (connected, the network's name, the signal, the address): the name as one line, the bars (1-4), the words ("Fair signal"), whether it is weak (below -77 dBm: one bar, and only then Home's connect tile warns), Settings' line, the address or "—" (never "" or 0.0.0.0) and the hardware test's line. A signal of 0 is unknown: no "0 dBm", no bars. Home, Settings (Wi-Fi and About), the set-up screen's bars and the hardware test only paint it. Pure, in `ui_wifi_view.c`.
+_Avoid_: signal logic, RSSI thresholds
+
 **Summary**:
 What an app says about itself in more than one place (Home's tile, "All apps", the status line, a page header): how many lights are on (only of those that can say; never "0 on" when none can), how many websites are down, whether Home has an agents tile. Answered once, in `ui_summary.c`, so the numbers cannot disagree.
 _Avoid_: counter, badge logic

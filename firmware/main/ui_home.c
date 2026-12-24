@@ -20,6 +20,7 @@
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_wifi_view.h"
 #include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
@@ -408,19 +409,16 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 
-// Below this the board's own Wi-Fi is the likely reason the computer keeps dropping
-// (large messages stall; seen at -72 dBm). Same line as the companion's smaller album art.
-#define WEAK_RSSI_DBM -67
-
+// The board's own weak Wi-Fi is the likely reason the computer keeps dropping (ui_wifi_view.h).
 static void connect_hint(void)
 {
     if (!g_ui.ever_online) return;
-    int rssi = net_rssi();  // 0: not connected
-    if (rssi != 0 && rssi < WEAK_RSSI_DBM) {
-        char buf[112];
-        snprintf(buf, sizeof(buf), "Weak Wi-Fi here (%d dBm): the connection may drop. "
-                                   "Move the board closer to the router.", rssi);
-        set_text(s_cn_hint, buf);
+    char ssid[NET_SSID_LEN];
+    net_ssid(ssid, sizeof(ssid));
+    ui_wifi_view_t w;
+    ui_wifi_view(net_connected(), ssid, net_rssi(), NULL, &w);
+    if (w.weak) {
+        set_text(s_cn_hint, w.warning);
     } else {
         set_text(s_cn_hint, "Its stats, music and lights come back when the Bureau app reconnects.");
     }

@@ -15,6 +15,7 @@
 #include "pair.h"
 #include "tls_identity.h"
 #include "ui_internal.h"
+#include "ui_wifi_view.h"
 #include "ui_setup.h"
 #include "wifi_store.h"
 
@@ -340,25 +341,16 @@ static void swatch(lv_obj_t *parent, int theme, int w)
 static void about_refresh(void)
 {
     if (!s_about_ip) return;
-    const char *ip = NULL;
-#ifdef ESP_PLATFORM
-    ip = net_ip();
-    if (ip && (!*ip || !strcmp(ip, "0.0.0.0"))) ip = NULL;
-#endif
-    ui_value_text(s_about_ip, ip, TK.text2);
+    char ssid[NET_SSID_LEN];
+    net_ssid(ssid, sizeof(ssid));
+    ui_wifi_view_t w;
+    ui_wifi_view(net_connected(), ssid, net_rssi(), net_ip(), &w);
+    ui_value_text(s_about_ip, w.has_ip ? w.ip : NULL, TK.text2);
     lv_label_set_text(s_about_pc, g_ui.online ? "Connected" : "Not connected");
     ui_bg(s_about_pc_dot, g_ui.online ? TK.ok : TK.text3);
 }
 
 // ---- Wi-Fi ------------------------------------------------------------------------------------
-static const char *signal_words(int rssi)
-{
-    return rssi >= -55 ? "Excellent signal"
-           : rssi >= -67 ? "Good signal"
-           : rssi >= -77 ? "Fair signal"
-                         : "Weak signal";
-}
-
 static void wifi_refresh(void);
 
 static void add_network_cb(lv_event_t *e)
@@ -425,22 +417,14 @@ static void wifi_refresh(void)
     if (!s_wifi_cur) return;
     char ssid[NET_SSID_LEN], shown[NET_SSID_LEN];
     net_ssid(ssid, sizeof(ssid));
-    bool on = net_connected() && ssid[0];
-    hub_utf8_line(shown, sizeof(shown), ssid);
+    ui_wifi_view_t w;
+    ui_wifi_view(net_connected(), ssid, net_rssi(), net_ip(), &w);
     lv_obj_t *t = ui_row_title(s_wifi_cur);
-    lv_label_set_text(t, on ? shown : "Not connected");
-    ui_text_color(t, on ? TK.text : TK.text3);
-    const char *ip = net_ip();
-    char detail[64];
-    // The number says how close to "weak" it is. The IP address stays under About: with it,
-    // the line ran into the network name. 0 = can't tell right now: never "0 dBm".
-    int rssi = net_rssi();
-    if (rssi != 0) {
-        snprintf(detail, sizeof(detail), "%s · %d dBm", signal_words(rssi), rssi);
-    } else {
-        snprintf(detail, sizeof(detail), "%s", ip && ip[0] ? ip : UI_DASH);
-    }
-    ui_value_text(ui_row_detail(s_wifi_cur), on ? detail : NULL, TK.text2);
+    lv_label_set_text(t, w.name);
+    ui_text_color(t, w.on ? TK.text : TK.text3);
+    // The IP address stays under About when the signal is known: with it, the line ran into the
+    // network name.
+    ui_value_text(ui_row_detail(s_wifi_cur), w.on ? w.detail : NULL, TK.text2);
 
     lv_obj_clean(s_wifi_saved);
     char names[WIFI_STORE_MAX][NET_SSID_LEN];

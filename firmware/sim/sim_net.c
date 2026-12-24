@@ -30,7 +30,7 @@ const char *net_ip(void) { return on() ? "192.168.1.42" : ""; }
 // as an access point may send it.
 static const char *here(void) { return atoi(env("BUREAU_WIFI_BYTES", "0")) ? "Caf\xE9 du coin\n5 \xFF" : "Maison Tremblay"; }
 void net_ssid(char *out, int cap) { snprintf(out, (size_t)cap, "%s", on() ? here() : ""); }
-// BUREAU_RSSI=-72 pretends a weak signal (Home's connect tile, Settings > Wi-Fi).
+// BUREAU_RSSI=-80 pretends a weak signal (Home's connect tile, Settings > Wi-Fi), 0 one the radio can't tell.
 int net_rssi(void) { return on() ? atoi(env("BUREAU_RSSI", "-58")) : 0; }
 void net_setup_opened(bool by_itself) { printf("wifi setup open%s\n", by_itself ? " (offered)" : ""); }
 void net_setup_touched(void) { printf("wifi setup touched\n"); }

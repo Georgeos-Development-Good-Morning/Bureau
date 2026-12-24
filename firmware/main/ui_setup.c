@@ -14,6 +14,7 @@
 #include "shopping.h"
 #include "tls_identity.h"
 #include "ui_internal.h"
+#include "ui_wifi_view.h"
 #include "wifi_store.h"
 
 #define LEFT_W  288                         // the explanation card
@@ -133,7 +134,7 @@ static lv_obj_t *busy(lv_obj_t *parent, int size)
 // Signal bars: 1-4 filled, from the RSSI.
 static lv_obj_t *bars(lv_obj_t *parent, int rssi, uint32_t on, uint32_t off)
 {
-    int lit = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -77 ? 2 : 1;
+    int lit = ui_wifi_bars(rssi);
     lv_obj_t *b = ui_box(parent);
     lv_obj_set_size(b, 26, 22);
     for (int i = 0; i < 4; i++) {
