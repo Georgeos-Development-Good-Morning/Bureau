@@ -20,6 +20,17 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   and `Shared::asked` are gone. Board check owed: a Bluetooth light in `flash_lights` turns
   orange for a permission request and comes back to its colour (and off, if it was off), and a
   LAN light at the same time is not held up by it.
+- **Review fixes (fable) to the two above.** The flash starts the lights itself (`FlashLights::new`;
+  start is idempotent), so with no board the lights have been heard and can be flashed; before,
+  only the lights feed started them and the headline case flashed nothing. The LAN put-back's
+  second send repeats the first's commands instead of planning again (which woke the light it
+  had just turned off). A board tap during a put-back wins: the borrow is kept until the put-back
+  ends and each step checks it; a Bluetooth put-back is one exchange under the light's turn. A
+  flash tap that failed is put back too, a failed put-back is tried once more (`PUT_BACK_RETRY`)
+  and logged as a warning, and a light still not put back keeps its borrow for the next flash,
+  which so puts back its own colour, not orange. Bluetooth flash taps wait at most
+  `FLASH_EXCHANGE` (3 s) for the radio, so a board tap isn't starved. Lyrics report a failed
+  lookup only while the track playing still waits for its lyrics, logged at info again.
 - **One retry cycle for web sources** (`web::Tries`, with `web::Failure`): try when due, settle
   what came of it with no lock held across the request. Transit, STM, the calendars, GitHub (its
   rate limit is a hold the cycle keeps, past any success), lyrics and Govee's scene lists all use
@@ -830,7 +841,8 @@ Step 2 of the fourth architecture pass.
 Step 4 of the fourth architecture pass.
 
 - **Companion update** (`bureau-core/src/companion_update.rs`, GLOSSARY.md "Companion update"): `skipped(dir)` / `skip(dir, version)`; `CompanionUpdate { get, repo, token, dir, current }` with `check()` (the newest Release carrying the installer, strictly newer than `current`, not the skipped version; was `selfupdate::check`'s five arguments plus a copied `load_state(..).get("skipped")` in the CLI and the tray) and `install(offer, &Installer { exe, tmp, key, launch })` (`selfupdate::install`, unchanged, every check kept); `verdict(Facts { installed, publisher_key, elevated }) -> Verdict` (`Offer`, `NotInstalled`, `NoPublisherKey`, `Elevated`, in that ladder order, with `reason()` in the words the CLI printed and `is_failure()` for the exit code; was inline in `bureau-cli/src/self_update.rs`). `Facts::of(&installer)` reads the marker, the compiled-in key and the elevation. `bureau self-update` and the tray only render these; the tray still only looks (no install UI).
-- **One state reader** (`bureau-core/src/update_state.rs`): `read(dir, name)` / `set(dir, name, key, value)` with the one 16 KiB cap, for `update-state.json` (skipped) and `updates-state.json` (declined, `updates::declined`). File names and formats on disk unchanged.
+- **One state reader** (`bureau-core/src/update_state.rs`, folded into `companion_update`
+  by architecture review 7): `read(dir, name)` / `set(dir, name, key, value)` with the one 16 KiB cap, for `update-state.json` (skipped) and `updates-state.json` (declined, `updates::declined`). File names and formats on disk unchanged.
 - **Signing out of the shipped library:** `generate_key` and `sign_release` moved from `selfupdate.rs` to `bureau-core/src/release_signing.rs` behind the `release-signing` feature, enabled only by dev-dependencies (bureau-core's own, so `cargo run -p bureau-core --example release_sign` works as before, and bureau-cli's for its tests); the `bureau` binary and the tray carry only the verifier. The installer-name rule is one function, `selfupdate::usable_installer_name`, used by signing, `verify_manifest` and `install`.
 - `bureau check-update` and `bureau self-update` make the GitHub door one way (`GithubHttp::web()`, error printed once in `github_door`); the tray uses `GithubHttp::web()` too.
 - Tests: the check, skip and ladder in `companion_update`; the state files in `update_state`; the CLI's tests keep the words, the release page filter, the yes/no question and the exit codes (the ladder is driven through `Facts`, not the real OS). Removed CLI tests whose policy is now covered in core: skipped version, not installed, no key (now one table over the three refusals).

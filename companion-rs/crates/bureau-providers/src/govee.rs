@@ -743,6 +743,15 @@ impl Shared {
         true
     }
 
+    /// Sends `cmds` to `c`, in order; false at the first that could not be sent.
+    fn send_cmds(&self, c: &LightConfig, cmds: &[Cmd]) -> bool {
+        cmds.iter().all(|cmd| match cmd {
+            Cmd::Power(on) => self.send(c, "turn", json!({"value": u8::from(*on)})),
+            Cmd::Brightness(v) => self.send(c, "brightness", json!({"value": v})),
+            Cmd::Colour(hue) => self.send(c, "colorwc", colorwc_data(*hue)),
+        })
+    }
+
     fn note_port(&self, sock: &UdpSocket) {
         *self.local_port.lock().unwrap_or_else(|e| e.into_inner()) =
             sock.local_addr().ok().map(|a| a.port());
@@ -1048,32 +1057,40 @@ impl LightKind for GoveeLan {
             .restorable(now, |at| FRESHNESS.is_fresh(at, now))
     }
 
-    /// The taps, and the same again `RESEND_GAP` later (Govee drops a UDP command now and then),
-    /// unless the light was tapped in between: what the person asked for stands.
+    /// The taps, and the same commands again `RESEND_GAP` later (Govee drops a UDP command now
+    /// and then), unless the light was tapped in between: what the person asked for stands. The
+    /// second pass sends exactly what the first sent, not a new plan from the first pass's
+    /// outcome (that would wake a lamp put back to off before colouring it).
     fn put_back(
         &self,
         c: &LightConfig,
         taps: &[Tap],
         sleep: &dyn Fn(Duration),
+        ours: &dyn Fn() -> bool,
     ) -> Result<(), ActionError> {
         let sh = &self.shared;
         let turn = sh.turns.of(&c.id);
-        let asks = {
+        let (asks, cmds) = {
             let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-            for tap in taps {
-                self.tap_in_turn(c, &tap_request(*tap))?;
+            if !ours() {
+                return Ok(());
             }
-            sh.asks(&c.id)
+            let mut cmds = Vec::new();
+            for tap in taps {
+                cmds.extend(self.tap_in_turn(c, &tap_request(*tap))?);
+            }
+            (sh.asks(&c.id), cmds)
         };
         sleep(RESEND_GAP);
         let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-        if sh.asks(&c.id) != asks {
+        if sh.asks(&c.id) != asks || !ours() {
             return Ok(());
         }
-        for tap in taps {
-            self.tap_in_turn(c, &tap_request(*tap))?;
+        if sh.send_cmds(c, &cmds) {
+            Ok(())
+        } else {
+            Err(ActionError::new("failed"))
         }
-        Ok(())
     }
 
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
@@ -1081,13 +1098,13 @@ impl LightKind for GoveeLan {
         // that both started from "off" would both send "on".
         let turn = self.shared.turns.of(&c.id);
         let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-        self.tap_in_turn(c, req)
+        self.tap_in_turn(c, req).map(drop)
     }
 }
 
 impl GoveeLan {
-    /// A tap, by whoever holds the light's turn.
-    fn tap_in_turn(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
+    /// A tap, by whoever holds the light's turn; the commands it sent.
+    fn tap_in_turn(&self, c: &LightConfig, req: &Request) -> Result<Vec<Cmd>, ActionError> {
         let failed = ActionError::new("failed");
         let sh = &self.shared;
         let scene = match (req.tap, req.scene.as_deref()) {
@@ -1132,15 +1149,8 @@ impl GoveeLan {
                 .warn(format_args!("light {} can't do run", printable(&c.id, 32)));
             return Err(failed);
         };
-        for cmd in &plan.cmds {
-            let sent = match cmd {
-                Cmd::Power(on) => sh.send(c, "turn", json!({"value": u8::from(*on)})),
-                Cmd::Brightness(v) => sh.send(c, "brightness", json!({"value": v})),
-                Cmd::Colour(hue) => sh.send(c, "colorwc", colorwc_data(*hue)),
-            };
-            if !sent {
-                return Err(failed);
-            }
+        if !sh.send_cmds(c, &plan.cmds) {
+            return Err(failed);
         }
         // Said to nobody: the light has not answered. The board is told what it says next.
         sh.lock()
@@ -1150,9 +1160,9 @@ impl GoveeLan {
             .asked(plan.becomes, Instant::now());
         if let Some((cloud, scene, sku)) = scene {
             // The light reports no scene: its next status says the rest.
-            return cloud.run_scene(&sku, &c.device, &scene);
+            cloud.run_scene(&sku, &c.device, &scene)?;
         }
-        Ok(())
+        Ok(plan.cmds)
     }
 }
 
@@ -1632,6 +1642,20 @@ mod tests {
         assert_eq!(
             sent(&light),
             ["colorwc 255,110,0 0", "colorwc 0,0,255 0", "turn 0"]
+        );
+
+        // put back to off: woken for the flash, then its colour and off, twice, never woken again
+        lights.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &|_| {});
+        assert_eq!(
+            sent(&light),
+            [
+                "turn 1",
+                "colorwc 255,110,0 0",
+                "colorwc 0,0,255 0",
+                "turn 0",
+                "colorwc 0,0,255 0",
+                "turn 0"
+            ]
         );
     }
 
