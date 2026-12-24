@@ -85,6 +85,7 @@ static bool write_list(void *ctx)
 // again). Never with the lock held: the write takes it.
 static bool save_list(void)
 {
+    if (s_saver < 0) return write_list(NULL);  // no saver: written now, not tried again
     saver_edited(s_saver);
     return saver_flush(s_saver);
 }

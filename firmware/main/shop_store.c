@@ -23,6 +23,7 @@ static SemaphoreHandle_t s_pending_lock;
 static char s_pending[SHOP_STORE_MAX];
 static size_t s_pending_len;
 static int s_saver = -1;
+static bool s_direct_ok = true;  // with no saver: whether the last list written made it
 static char s_writing[SHOP_STORE_MAX];  // the list being written: only the saver's write lock's holder
 
 static bool save_if_changed(const char *buf, size_t len)
@@ -53,18 +54,18 @@ static bool write_list(void *ctx)
 void shop_store_save(const char *buf, size_t len)
 {
     if (len > sizeof(s_pending)) return;  // can't happen: shopping.c never makes more
-    if (s_saver < 0) {  // before shop_store_load(), or no room for it
-        save_if_changed(buf, len);
+    if (s_saver < 0) {  // before shop_store_load(), or no room for it: written now
+        s_direct_ok = save_if_changed(buf, len);
         return;
     }
     xSemaphoreTake(s_pending_lock, portMAX_DELAY);
     memcpy(s_pending, buf, len);
     s_pending_len = len;
     xSemaphoreGive(s_pending_lock);
-    saver_edited(s_saver);
+    if (!saver_edited(s_saver)) saver_flush(s_saver);  // no saver task: written now
 }
 
-bool shop_store_flush(void) { return saver_flush(s_saver); }
+bool shop_store_flush(void) { return s_saver < 0 ? s_direct_ok : saver_flush(s_saver); }
 
 size_t shop_store_load(char *buf, size_t cap)
 {

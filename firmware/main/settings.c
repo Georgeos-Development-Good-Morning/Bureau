@@ -122,5 +122,5 @@ void settings_save_soon(const settings_t *s)
     xSemaphoreTake(s_copy_lock, portMAX_DELAY);
     s_copy = *s;
     xSemaphoreGive(s_copy_lock);
-    saver_edited(s_saver);
+    if (!saver_edited(s_saver)) saver_flush(s_saver);  // no saver task: written now, as with no saver
 }

@@ -12,7 +12,8 @@ Host tests (ASan/UBSan), the simulator sweep and an ESP-IDF build; nothing here 
   read one set of bars and words (-77 dBm and below is weak). About in the simulator now shows the address.
 - **Every "All apps" line from its own page's view**; Home's caption reads "Shopping · N to buy" and
   its agent tile's detail is the Claude view's ("Bash · for 6 s"). Transit says "Normal service" only
-  when all four lines are normal.
+  when all four lines are normal. The Agents line keeps its order: "Needs you", then "N working", then
+  "Your turn".
 - **Agenda view** (`ui_agenda_view.c`): the Agenda page, Home's tile and the "All apps" line agree.
 - **Small leaks**: the "Allow?" button arms through `ui_press_guard`; one `ui_time_text`; "the clock is
   set" is `ui_clock_of()` everywhere.
@@ -20,7 +21,11 @@ Host tests (ASan/UBSan), the simulator sweep and an ESP-IDF build; nothing here 
   the pairing book's removals): one task, stack 4096 B in internal RAM, priority 2, replacing the shopping
   list's task, the settings' LVGL timer, the pairing book's retry task and the net task's Wi-Fi retry.
   NVS keys and blob layouts are unchanged. The settings are now written by the saver, not the UI task.
-  If the task cannot be made at boot, edits wait for `ui_save_all()` (logged, tried again every 5 s).
+  If the task cannot be made at boot (logged, asked for again every 5 s), the settings and the shopping
+  list are written at each edit and the Wi-Fi list at once, as before; a refused pairing removal waits
+  for `ui_save_all()`. With no saver at all (no memory for its locks) each owner writes itself. A
+  double failure before a restart names the settings first, as before. The task logs, once, how much
+  of its stack the first write left.
 
 Board checks owed:
 - [ ] Change a setting, add and tick shopping items, forget a Wi-Fi network, unpair a computer; restart
@@ -29,6 +34,8 @@ Board checks owed:
       first edit, settings 2 s after the last, Wi-Fi at once and retried from 1 s).
 - [ ] An update over Wi-Fi right after an edit: the restart saves first; the board comes back with it.
 - [ ] An hour of use with edits: no watchdog, no "saver" error in the log.
+- [ ] After the first write the log says `saver: stack: N of 4096 bytes never used`: N above ~1000
+      (else raise `SAVER_STACK`).
 - [ ] Home, Settings → About/Wi-Fi, setup's bars and the self-test show the same signal words.
 
 ## Fixes from the review of `main...dev` (2026-12-24)

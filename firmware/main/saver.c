@@ -83,22 +83,36 @@ static void saver_task(void *arg)
             if (due_ms(i) == 0) write_one(i);
         }
         give(s_write);
+#ifdef ESP_PLATFORM
+        static bool s_told;  // how much of SAVER_STACK a write leaves, once, to measure it on the board
+        if (!s_told) {
+            s_told = true;
+            ESP_LOGI(TAG, "stack: %u of %u bytes never used", (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                     (unsigned)SAVER_STACK);
+        }
+#endif
     }
 }
 
-// False when there is no memory for the task now; not asked again for a while.
+// False when there is no memory for the task now; not asked again for a while. Under s_lock, so
+// two callers never make two tasks (the new task waits for it before reading the table).
 static bool start_task(void)
 {
     static int64_t next_attempt_us;
     int64_t now = esp_timer_get_time();
-    if (s_task) return true;
-    if (now < next_attempt_us) return false;
-    // xTaskCreate takes the stack from internal RAM: flash writes can't run on a PSRAM stack.
-    if (xTaskCreate(saver_task, "saver", SAVER_STACK, NULL, 2, &s_task) == pdPASS) return true;
-    s_task = NULL;
-    next_attempt_us = now + 5000 * 1000LL;
-    ESP_LOGE(TAG, "no memory for the saver task: edits wait for a flush");
-    return false;
+    take(s_lock);
+    bool ok = s_task != NULL;
+    if (!ok && now >= next_attempt_us) {
+        // xTaskCreate takes the stack from internal RAM: flash writes can't run on a PSRAM stack.
+        ok = xTaskCreate(saver_task, "saver", SAVER_STACK, NULL, 2, &s_task) == pdPASS;
+        if (!ok) {
+            s_task = NULL;
+            next_attempt_us = now + 5000 * 1000LL;
+            ESP_LOGE(TAG, "no memory for the saver task: its owners write themselves");
+        }
+    }
+    give(s_lock);
+    return ok;
 }
 
 int saver_add(const char *what, uint32_t delay_ms, bool from_last, bool refuses, saver_write_fn write, void *ctx)
@@ -116,18 +130,20 @@ int saver_add(const char *what, uint32_t delay_ms, bool from_last, bool refuses,
     return id;
 }
 
-void saver_edited(int id)
+bool saver_edited(int id)
 {
-    if (id < 0 || id >= s_n) return;
+    if (id < 0 || !s_lock || id >= count()) return false;
     take(s_lock);
     pending_save_edited(&s_e[id].p, now_ms());
     give(s_lock);
-    if (start_task()) xTaskNotifyGive(s_task);
+    if (!start_task()) return false;
+    xTaskNotifyGive(s_task);
+    return true;
 }
 
 bool saver_flush(int id)
 {
-    if (id < 0 || id >= s_n) return true;
+    if (id < 0 || !s_lock || id >= count()) return false;
     take(s_write);
     bool ok = write_one(id);
     give(s_write);
@@ -138,7 +154,8 @@ bool saver_flush(int id)
 const char *saver_flush_all(void)
 {
     const char *first = NULL;
-    for (int i = 0; i < s_n; i++) {
+    // The last added first: the settings (added by ui_init) are named before the shopping list.
+    for (int i = (s_lock ? count() : 0) - 1; i >= 0; i--) {
         if (saver_flush(i)) continue;
         if (s_e[i].refuses && !first) first = s_e[i].what;
         else if (!s_e[i].refuses) ESP_LOGW(TAG, "%s could not be written before the restart", s_e[i].what);

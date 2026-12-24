@@ -50,10 +50,13 @@ static bool write_removal(void *ctx)
     return ok;
 }
 
-// After every removal, with the lock held.
+// After every removal, with the lock held. With no saver it is tried once more now; with no saver
+// task it waits for the flush before a restart (a flush here would take the lock again).
 static void retry_soon(void)
 {
-    if (pair_book_unsaved(&s_book)) saver_edited(s_saver);
+    if (!pair_book_unsaved(&s_book)) return;
+    if (s_saver < 0) pair_book_flush(&s_book);
+    else saver_edited(s_saver);
 }
 
 uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }

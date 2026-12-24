@@ -33,11 +33,12 @@ typedef bool (*saver_write_fn)(void *ctx);
 // is only logged (the Wi-Fi list and the pairing book: they must not refuse the update that
 // repairs the board). Returns its id, -1 when SAVER_MAX are already added.
 int saver_add(const char *what, uint32_t delay_ms, bool from_last, bool refuses, saver_write_fn write, void *ctx);
-// It was edited: written when due.
-void saver_edited(int id);
+// It was edited: written when due. False when nothing will write it by itself (no such id, or no
+// memory for the task): an owner that may wait for the flash then calls saver_flush() itself.
+bool saver_edited(int id);
 // Writes it now if it has a write pending, due or not. True when there was nothing to write or
-// the write worked; false: still pending, tried again by itself.
+// the write worked; false: still pending (tried again by itself while the task runs), or no such id.
 bool saver_flush(int id);
-// Before a restart: writes every pending one; NULL when all worked, else the `what` of the first
-// `refuses` one that did not.
+// Before a restart: writes every pending one, the last added first; NULL when all worked, else the
+// `what` of the first `refuses` one, in that order, that did not.
 const char *saver_flush_all(void);
