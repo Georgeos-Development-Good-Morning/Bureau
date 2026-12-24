@@ -15,17 +15,18 @@ start it again after), `/DIR=<folder>` (the self-update passes its own folder; t
 absolute path with no `..` in it, and outside your user folder it is refused in silent mode and asked about otherwise); `/SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` are
 accepted and ignored.
 
-A program file that is in use (Claude Code's hooks run `bureau-cli.exe` on every prompt and tool
-call, and `bureau-cli self-update` waits in it for the setup to end) is moved aside to
-`<name>.<n>.old`, which Windows allows for a running program, and the new one written in its place
-(`replace_file.nsh`); the next setup or the uninstaller deletes the moved ones. A file that can't be
-moved either is tried again for about 10 seconds. If it stays locked the setup stops with exit code
-6, says which file, and after `/UPDATE=1` starts the installed Bureau again.
-`bureau-cli.exe` is replaced first, so stopping there leaves the old version whole.
+Setup stages the applications, optional loader, marker and uninstaller in the install folder.
+It moves the originals to numbered backups before publishing any replacements. A running
+`bureau-cli.exe` can keep running under its backup name during self-update. Setup retries a
+locked file for about 10 seconds. A failure restores files in reverse order before any change
+to the registry or shortcuts. If Windows also blocks recovery, setup keeps the backups and
+leaves the app stopped. A setup that was stopped leaves its staging folder (`setup.<n>.tmp`) to the
+next setup or the uninstaller. A successful install or uninstall removes the numbered backups that
+are no longer in use. A power loss during replacement can still require rerunning setup.
 
 Exit codes: 0 done, 3 a running Bureau did not close, 4 the install folder was refused (not a local
 absolute path, a `..` in it, or outside your user folder in silent mode; `bureau self-update`
-explains this one), 5 run as administrator, 6 a program file stayed in use.
+explains this one), 5 run as administrator, 6 a file could not be staged or replaced.
 
 Two steps are `bureau-cli` commands (`installer.rs`), tested without running any installer;
 `bureau.nsi` calls them:
@@ -64,4 +65,5 @@ in. Set `BUREAU_RELEASE_PUBKEY` (public) for one that can.
    stays.
 
 `installer/test/run.ps1` does 2, 4 and 5 on CI's Windows runner, with the real setup and a
-stand-in `Bureau.exe`; there it also updates from the installed `bureau-cli.exe`.
+stand-in `Bureau.exe`; there it also updates from the installed `bureau-cli.exe`, and checks that a
+locked or lost program file leaves the old version whole.

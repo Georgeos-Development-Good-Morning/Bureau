@@ -413,16 +413,31 @@ impl Countdowns {
         for (n, url) in due {
             // network, 404, not a calendar: keep what we had. No lock is held across the request.
             let read = self.fetch(&url).map(|body| parse_ics(&body, today, &zone));
+            let mut tries = self.tries();
             let mut cals = calendars();
             let cal = &mut cals[n];
             // The part's name is only logged (the trouble is its text): the address is a secret,
             // only its host goes in the log.
             let part = format!("calendar feed {} ({})", n + 1, redact_url(&url));
-            if let Some(events) = self.tries().settle(&part, &mut cal.backoff, mono, read) {
+            if let Some(events) = tries.settle(&part, &mut cal.backoff, self.clock.mono(), read) {
                 cal.events = events;
             }
         }
         self.remembered_on(today)
+    }
+
+    // Recompute dates at least every PERIOD, but wake sooner for an individual feed's retry.
+    fn next_round(&self) -> Duration {
+        if self.tries().is_refused() {
+            return PERIOD;
+        }
+        let now = self.clock.mono();
+        let calendars = self.calendars.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = calendars
+            .iter()
+            .map(|cal| cal.backoff.wait_seconds(now))
+            .fold(PERIOD.as_secs_f64(), f64::min);
+        Duration::from_secs_f64(wait).max(Duration::from_millis(1))
     }
 
     /// The `countdowns` payload for today from the calendars as last read: no call.
@@ -450,7 +465,7 @@ impl Countdowns {
     }
 }
 
-/// Sends the countdowns every 10 minutes, changed or not. The source outlives a session.
+/// Sends at least every 10 minutes and wakes sooner when a calendar is due for retry.
 pub struct CountdownsFeed {
     source: Arc<Countdowns>,
 }
@@ -486,6 +501,7 @@ impl Feed for CountdownsFeed {
     fn round(&mut self, _round: &Round) -> Result<Reading, String> {
         Ok(Reading {
             message: Some(self.source.read()),
+            next: Some(self.source.next_round()),
             trouble: self.source.failing(),
             ..Reading::default()
         })
@@ -858,6 +874,26 @@ END:VCALENDAR\r
             c.read_on(TODAY);
             assert_eq!(web.calls(), 2);
         }
+    }
+
+    #[test]
+    fn the_runner_wakes_for_the_earliest_calendar_retry() {
+        let (c, web, clock) = source(&["https://a.example/", "https://b.example/"], vec![]);
+        let mut feed = CountdownsFeed::new(Arc::new(c));
+        let mut next = || feed.round(&Round::default()).unwrap().next.unwrap();
+        web.queue(Err(WebError::Status(503)));
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        assert_eq!(next(), Duration::from_secs(60));
+        clock.advance(59.0);
+        assert_eq!(next(), Duration::from_secs(1));
+        assert_eq!(web.calls(), 2);
+        clock.advance(1.0);
+        web.queue(Err(WebError::Status(503)));
+        assert_eq!(next(), Duration::from_secs(120));
+        clock.advance(120.0);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        assert_eq!(next(), PERIOD);
+        assert_eq!(web.calls(), 4);
     }
 
     #[test]

@@ -10,7 +10,7 @@ function Check($ok, $what) {
 }
 function Same($a, $b) { (Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash }
 function Run($exe, [string[]]$arguments) {
-  $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+  $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -WindowStyle Hidden
   if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "$exe did not end" }
   $p.ExitCode
 }
@@ -38,8 +38,33 @@ $code = Run $setup @('/S', "/DIR=`"$dir`"")
 Check ($code -eq 0) "a first install (exit $code)"
 Check (Same "$dir\bureau-cli.exe" "$stage\bureau-cli.exe") 'bureau-cli.exe is installed'
 
-# The update a person starts with `bureau-cli self-update`: the old program waits for the setup.
+# A later file stays locked after the old CLI was moved aside. Restore it byte for byte.
 Copy-Item -Force "$work\updater.exe" "$dir\bureau-cli.exe"
+$locked = [IO.File]::Open("$dir\Bureau.exe", 'Open', 'Read', 'Read')
+try {
+  $code = Run $setup @('/S', "/DIR=`"$dir`"")
+  Check ($code -eq 6) "a locked app stops the update (exit $code)"
+} finally { $locked.Dispose() }
+Check (Same "$dir\bureau-cli.exe" "$work\updater.exe") 'a late failure restored the previous CLI'
+Check (Same "$dir\Bureau.exe" "$stage\Bureau.exe") 'the previous app stayed intact'
+
+# A staged program disappears (an antivirus) after the CLI was already replaced: both come back.
+$loses = Join-Path $work 'loses'
+New-Item -ItemType Directory -Force $loses | Out-Null
+& $makensis -V2 "-DTEST_AS_ADMIN" "-DTEST_LOSE_STAGED" "-DVERSION=0.0.1" "-DSTAGE=$stage" "-DOUTDIR=$loses" installer\bureau.nsi
+Check ($LASTEXITCODE -eq 0) 'the setup that loses a file builds'
+$code = Run (Join-Path $loses 'Bureau-Setup-0.0.1.exe') @('/S', "/DIR=`"$dir`"")
+Check ($code -eq 6) "a lost program stops the update (exit $code)"
+Check (Same "$dir\bureau-cli.exe" "$work\updater.exe") 'the replaced CLI was restored'
+Check (Same "$dir\Bureau.exe" "$stage\Bureau.exe") 'the app was restored'
+Check (Test-Path "$dir\installed.marker") 'the marker was restored'
+Check (-not (Get-ChildItem "$dir\*" -Include '*.old', '*.tmp')) 'no backup or staging folder is left'
+
+# What a setup that was killed leaves behind goes with the next one.
+New-Item -ItemType Directory -Force "$dir\setup.1.tmp" | Out-Null
+Copy-Item "$stage\Bureau.exe" "$dir\setup.1.tmp\Bureau.exe"
+
+# The update a person starts with `bureau-cli self-update`: the old program waits for the setup.
 $code = Run "$dir\bureau-cli.exe" @("`"$setup`"", "`"$dir`"")
 Check ($code -eq 0) "an update started from the installed bureau-cli.exe (exit $code)"
 Check (Same "$dir\bureau-cli.exe" "$stage\bureau-cli.exe") 'it replaced the program that was waiting'
@@ -54,7 +79,7 @@ Check ((Get-Content -Raw $settings) -match 'claude-hook') 'the hooks are in sett
 
 $code = Run $setup @('/S', "/DIR=`"$dir`"")
 Check ($code -eq 0) "an install over it (exit $code)"
-Check (-not (Get-ChildItem "$dir\*.old")) 'no copy moved aside is left'
+Check (-not (Get-ChildItem "$dir\*" -Include '*.old', '*.tmp')) 'no copy moved aside or staged is left'
 
 # A config.toml that can't be read must not keep the hooks in.
 $env:BUREAU_CONFIG_DIR = Join-Path $work 'config'

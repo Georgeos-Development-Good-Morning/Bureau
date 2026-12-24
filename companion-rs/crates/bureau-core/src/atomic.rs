@@ -82,7 +82,10 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     if path.file_name().is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
     }
-    let mut file = tempfile::Builder::new().prefix(".").tempfile_in(dir)?;
+    // The replacement keeps the temporary file's ACL, so it is private from the start.
+    let mut file = tempfile::Builder::new()
+        .prefix(".")
+        .make_in(dir, crate::private::create_private_file)?;
     file.write_all(data)?;
     file.as_file().sync_all()?;
     #[cfg(unix)]

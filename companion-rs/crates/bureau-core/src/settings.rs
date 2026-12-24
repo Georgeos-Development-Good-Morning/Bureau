@@ -773,11 +773,14 @@ repos = [\"x/y\"]  # mine
         write_config(dir.path(), &change).unwrap();
         let cfg = config::load(dir.path()).unwrap();
         assert_eq!(cfg.board.host, "desk.local");
+        let path = dir.path().join(CONFIG_FILE);
+        assert!(crate::private::is_owner_only(&path).unwrap());
         std::fs::write(dir.path().join(CONFIG_FILE), FILE).unwrap();
         let change = validate_change("claude.enabled", &json!(false)).unwrap();
         write_config(dir.path(), &change).unwrap();
         let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
         assert_eq!(text, FILE.replace("enabled = true", "enabled = false"));
+        assert!(crate::private::is_owner_only(&path).unwrap());
         // no temporary file is left behind (the lock file stays, empty, beside the config)
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
