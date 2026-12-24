@@ -74,5 +74,5 @@ wiremock = "0.6.5"
 # The board in process for the test of a board that forgets (it shares no code with bureau-core).
 bureau-mock-board = { path = "../bureau-mock-board" }
 # Snapshots of the outgoing `github` message.
-insta = { version = "=1.43.2", features = ["json"] }
+insta = { version = "=1.49.0", features = ["json"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
