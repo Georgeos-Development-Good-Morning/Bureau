@@ -2,6 +2,7 @@
 //! master volume and mute (`IAudioEndpointVolume`). No device, or any failure: nothing is
 //! reported, so the board hides the slider rather than showing 0.
 
+use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications, eConsole,
@@ -11,6 +12,8 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::core::GUID;
+
+use crate::mic::{Mic, Microphones};
 
 /// Master volume scalar (0.0-1.0) to a whole percent; muted reads as 0, as PROTOCOL.md says.
 /// NaN counts as 0.
@@ -98,41 +101,49 @@ pub(super) fn set(percent: u32) -> windows::core::Result<()> {
 }
 
 /// The default microphones: the one programs record from and the one calls use (often the same).
-fn microphones() -> Vec<IAudioEndpointVolume> {
+/// None for one that is there but would not open; one there isn't (ERROR_NOT_FOUND) is left out.
+fn microphones() -> Vec<Option<IAudioEndpointVolume>> {
     [eConsole, eCommunications]
         .into_iter()
-        .filter_map(|role| default_endpoint(eCapture, role).ok())
+        .filter_map(|role| match default_endpoint(eCapture, role) {
+            Ok(mic) => Some(Some(mic)),
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => None,
+            Err(e) => {
+                tracing::debug!("a default microphone would not open: {e}");
+                Some(None)
+            }
+        })
         .collect()
 }
 
-/// Muted only when every default microphone is, so a live one is never shown as muted; None
-/// without a microphone, or when one of them can't say.
-pub(super) fn mic_muted() -> Option<bool> {
-    let mics = microphones();
-    if mics.is_empty() {
-        return None;
-    }
-    let mut all = true;
-    for mic in &mics {
+/// Windows' default microphones for the rules of `mic.rs`: it only reads and sets each.
+pub struct WindowsMics;
+
+/// None: it would not open, so it can't say and can't be set.
+struct Endpoint(Option<IAudioEndpointVolume>);
+
+impl Mic for Endpoint {
+    fn muted(&self) -> Option<bool> {
         // SAFETY: the call only returns a value.
-        all &= unsafe { mic.GetMute() }.ok()?.as_bool();
+        unsafe { self.0.as_ref()?.GetMute() }
+            .ok()
+            .map(|m| m.as_bool())
     }
-    Some(all)
+
+    fn set_muted(&self, muted: bool) -> bool {
+        let Some(mic) = &self.0 else { return false };
+        // SAFETY: the event context is a zero GUID (none).
+        unsafe { mic.SetMute(muted, &GUID::zeroed()) }.is_ok()
+    }
 }
 
-/// Mutes every default microphone, or unmutes them all when all are muted. False: there is none.
-pub(super) fn toggle_mic() -> windows::core::Result<bool> {
-    let mics = microphones();
-    let mut all = !mics.is_empty();
-    for mic in &mics {
-        // SAFETY: the call only returns a value.
-        all &= unsafe { mic.GetMute() }?.as_bool();
+impl Microphones for WindowsMics {
+    fn defaults(&self) -> Vec<Box<dyn Mic>> {
+        microphones()
+            .into_iter()
+            .map(|e| Box::new(Endpoint(e)) as Box<dyn Mic>)
+            .collect()
     }
-    for mic in &mics {
-        // SAFETY: the event context is a zero GUID (none).
-        unsafe { mic.SetMute(!all, &GUID::zeroed()) }?;
-    }
-    Ok(!mics.is_empty())
 }
 
 #[cfg(test)]
@@ -176,12 +187,9 @@ mod tests {
     #[test]
     #[ignore = "needs a Windows session"]
     fn real_mic_reads_its_mute() {
-        println!(
-            "microphones: {}, muted: {:?}",
-            microphones().len(),
-            mic_muted()
-        );
-        assert_eq!(mic_muted().is_some(), !microphones().is_empty());
+        let muted = crate::mic::muted(&WindowsMics);
+        println!("microphones: {}, muted: {muted:?}", microphones().len());
+        assert_eq!(muted.is_some(), !microphones().is_empty());
     }
 
     /// Reads the real default output (needs a Windows session with an output device):

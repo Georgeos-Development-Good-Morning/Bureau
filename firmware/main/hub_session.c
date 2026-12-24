@@ -2,6 +2,7 @@
 // is also built by firmware/tests (test_session.c, with HUB_HOST_TEST).
 #include "hub_session.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,7 +33,11 @@ void display_unlock(void);
 static hub_session_config_t s_cfg = {"", "", ""};  // until hub_session_init(): no token signs in
 static _Atomic int s_client = -1;   // the signed-in companion's socket; set by the web server task only
 static _Atomic uint32_t s_session;  // goes up each time s_client changes (same task)
+static _Atomic uint32_t s_dropped;  // the session whose data the board dropped, not yet told (0: none)
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; web server task only
+// The last one's name, kept when it goes: what the screen shows is its (web server task only).
+static char s_last_computer[HUB_COMPUTER_LEN];
+static bool s_had_computer;
 // What it signed in with, so forgetting a paired computer can end its session (web server task
 // only): the menuconfig token, or a paired token (kept to look it up again; never logged).
 static bool s_client_kconfig;
@@ -46,7 +51,7 @@ static uint32_t s_welcomed;
 static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
 
 #define DIAG_EVERY_MS (60 * 1000)
-static int s_diag_fd = -1;
+static uint32_t s_diag_session;  // the session that had the last one (0: none yet)
 static uint32_t s_diag_ms;
 
 void hub_session_init(const hub_session_config_t *cfg)
@@ -54,6 +59,7 @@ void hub_session_init(const hub_session_config_t *cfg)
     s_cfg = *cfg;
     s_client = -1;
     s_session = 0;
+    s_dropped = 0;
     s_client_computer[0] = 0;
     s_client_kconfig = false;
     hub_memzero(s_client_token, sizeof(s_client_token));
@@ -61,23 +67,27 @@ void hub_session_init(const hub_session_config_t *cfg)
     s_screen_on = true;
     s_welcomed = 0;
     memset(&s_auth, 0, sizeof(s_auth));
-    s_diag_fd = -1;
+    s_diag_session = 0;
+    s_last_computer[0] = 0;
+    s_had_computer = false;
     s_diag_ms = 0;
 }
 
 // ---- sending -----------------------------------------------------------------
 // Every send is queued through the transport: sockets are written by the web server task.
 
-static void queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
+// False: the frame could not be queued (no memory, a full queue) and is lost.
+static bool queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
 {
     char *json = cJSON_PrintUnformatted(msg);
     cJSON *token = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(msg, "data"), "token");
     if (cJSON_IsString(token)) hub_memzero(token->valuestring, strlen(token->valuestring));
     cJSON_Delete(msg);
     size_t len = json ? strlen(json) : 0;
-    if (fd >= 0) hub_port_send(fd, json, len, close_after, companion, session);
+    bool queued = fd >= 0 && hub_port_send(fd, json, len, close_after, companion, session);
     hub_memzero(json, len);
     free(json);
+    return queued;
 }
 
 // An answer to the socket a message just came from, signed in or not (`error`, `paired`).
@@ -88,9 +98,9 @@ static void send_to(int fd, cJSON *msg, bool close_after)
 
 // To the signed-in companion: `fd` and `session` are s_client and s_session as the caller
 // read them. Dropped if the companion has gone or changed by the time it would be sent.
-static void send_to_companion(int fd, uint32_t session, cJSON *msg)
+static bool send_to_companion(int fd, uint32_t session, cJSON *msg)
 {
-    queue_send(fd, msg, false, true, session);
+    return queue_send(fd, msg, false, true, session);
 }
 
 bool hub_session_send_ok(int fd, uint64_t conn_gen, bool companion, uint32_t session)
@@ -118,13 +128,18 @@ static cJSON *envelope(const char *type, cJSON **data_out)
     return msg;
 }
 
-// `replaced` / `busy` also name the other computer (`by`), when its companion said.
+// `replaced` / `busy` also name the other computer (`by`), when its companion said. `busy` also says
+// which firmware this is and whether it is kept yet, so a companion following an update can tell.
 static void send_error_by(int fd, const char *code, const char *by)
 {
     cJSON *data;
     cJSON *msg = envelope("error", &data);
     cJSON_AddStringToObject(data, "code", code);
     if (by && by[0]) cJSON_AddStringToObject(data, "by", by);
+    if (strcmp(code, "busy") == 0) {
+        cJSON_AddStringToObject(data, "firmware", s_cfg.firmware);
+        cJSON_AddBoolToObject(data, "trial", hub_port_firmware_on_trial());
+    }
     send_to(fd, msg, true);
 }
 
@@ -154,6 +169,33 @@ static void send_screen(void)
     cJSON *msg = envelope("screen", &data);
     cJSON_AddBoolToObject(data, "on", s_screen_on);
     send_to_companion(fd, session, msg);
+}
+
+uint32_t hub_session_number(void)
+{
+    return s_session;
+}
+
+void hub_session_dropped(uint32_t session)
+{
+    // Only a companion that has had its `welcome` is told: a new session starts from nothing on
+    // both sides. (`session` is what the caller read before it looked at the clock.)
+    if (s_client >= 0 && session == s_session && session == s_welcomed) s_dropped = session;
+}
+
+// The first message of the session the board dropped its data in: `forgot`, once. One that could
+// not be queued goes with the next message: nothing else would tell the companion, whose feeds
+// that send only changes would stay empty here.
+static void send_forgot_if_dropped(void)
+{
+    uint32_t session = s_session;
+    if (!s_dropped) return;
+    uint32_t dropped = atomic_exchange(&s_dropped, 0);
+    if (dropped != session || s_client < 0) return;
+    cJSON *data;
+    cJSON *msg = envelope("forgot", &data);
+    uint32_t none = 0;  // (a drop noted meanwhile is kept)
+    if (!send_to_companion(s_client, session, msg)) atomic_compare_exchange_strong(&s_dropped, &none, dropped);
 }
 
 void hub_session_set_screen(bool on)
@@ -271,6 +313,7 @@ static void on_hello(int fd, int v, const cJSON *data)
     const char *tok = hub_hello_token(data);
     s_client_kconfig = !hub_token_is_default(s_cfg.token) && hub_token_equal(tok ? tok : "", s_cfg.token);
     s_client_epoch = epoch;
+    s_dropped = 0;  // its `welcome` says everything again
     hub_memzero(s_client_token, sizeof(s_client_token));
     hub_utf8_copy(s_client_token, sizeof(s_client_token), s_client_kconfig || !tok ? "" : tok);
     hub_port_trust(fd);  // signed in: big frames may take longer over weak Wi-Fi
@@ -280,12 +323,19 @@ static void on_hello(int fd, int v, const cJSON *data)
     LOGI("companion connected (%s)", os[0] ? os : "?");
 
     uint32_t caps = hub_parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities"));
+    // Another computer than the last: what that one sent isn't this one's, and what this one doesn't
+    // offer would stay on the screen. The same one, back after a moment, keeps it until it says more.
+    bool other = s_had_computer && strcmp(s_last_computer, hello.computer) != 0;
+    memcpy(s_last_computer, hello.computer, sizeof(s_last_computer));
+    s_had_computer = true;
     display_lock();
+    if (other) ui_other_computer();
     ui_set_capabilities(caps);
     // `welcome` is built and queued under the same lock: see s_welcomed.
     cJSON *wdata;
     cJSON *msg = envelope("welcome", &wdata);
     cJSON_AddStringToObject(wdata, "firmware", s_cfg.firmware);
+    cJSON_AddBoolToObject(wdata, "trial", hub_port_firmware_on_trial());
     cJSON *screen = cJSON_AddObjectToObject(wdata, "screen");
     cJSON_AddNumberToObject(screen, "w", 800);
     cJSON_AddNumberToObject(screen, "h", 480);
@@ -348,8 +398,12 @@ void hub_session_text(int fd, const char *text, size_t len)
         s_last_rx_ms = hub_port_now_ms();
         // A new `hello` signs in again; the rest is one row each in hub_messages.c. Unknown
         // types are ignored on purpose (forward compatibility).
-        if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
-        else hub_message_apply(type->valuestring, data);
+        if (strcmp(type->valuestring, "hello") == 0) {
+            on_hello(fd, v, data);
+        } else {
+            hub_message_apply(type->valuestring, data);
+            send_forgot_if_dropped();
+        }
     }
     if (cJSON_IsString(type)) {
         const char *key = strcmp(type->valuestring, "hello") == 0 ? "token" :
@@ -390,11 +444,10 @@ bool hub_session_signed_in(void) { return s_client >= 0; }
 
 bool hub_session_diag_due(void)
 {
-    int fd = s_client;
-    if (fd < 0) return false;
+    if (s_client < 0) return false;
     uint32_t now = hub_port_now_ms();
-    if (fd == s_diag_fd && (uint32_t)(now - s_diag_ms) < DIAG_EVERY_MS) return false;
-    s_diag_fd = fd;
+    if (s_session == s_diag_session && (uint32_t)(now - s_diag_ms) < DIAG_EVERY_MS) return false;
+    s_diag_session = s_session;
     s_diag_ms = now;
     return true;
 }

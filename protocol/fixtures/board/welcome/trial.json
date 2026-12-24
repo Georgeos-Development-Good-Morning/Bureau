@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "welcome",
+  "data": {
+    "firmware": "0.4.8117",
+    "screen": {
+      "w": 800,
+      "h": 480,
+      "on": true
+    },
+    "art_max": 352,
+    "trial": true
+  }
+}

@@ -20,12 +20,14 @@
 #include "board_caps.h"
 #include "board_power.h"
 #include "hub_session.h"
+#include "net.h"
 #include "ota_consent.h"
 #include "pair.h"
 #include "pending_save.h"
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_weather_view.h"
 
 ui_art_t g_art;
 
@@ -44,19 +46,24 @@ static bool update_visible(void) { return s_update && !lv_obj_has_flag(s_update,
 static void claude_track_permission(void)
 {
     // The first session blocked now that was not in the last message (ui_agents.c).
-    int fresh = ui_agents_observe();
-    // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
-    // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
-    if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
-    // A dark screen lights up for it (the "Alerts" setting), so the question can be seen.
-    if (fresh >= 0 && s_built && g_ui.set.on[SET_CLAUDE_ALERTS] && ui_tab_available(UI_TAB_CLAUDE)) wake_for_alert();
-    // The pop-up: the "Alerts" setting. Standby shows its own line; the Claude page already
-    // shows it; do not disturb means no pop-up (the dot, Home's tile and the page still say it).
-    if (fresh < 0 || !s_built || !g_ui.set.on[SET_CLAUDE_ALERTS] || ui_ambient_active() ||
-        ui_nav_tab() == UI_TAB_CLAUDE || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
-        return;
-    }
-    if (g_ui.set.on[SET_CLAUDE_FULL] && !ask_visible() && !update_visible() && ui_needs_you_open(fresh)) return;
+    int fresh = ui_agents_observe(hub_session_number());
+    // What a fresh waiting agent does is ui_alert.c's: a chime wherever the board is (it stays quiet
+    // under do not disturb or with sounds off), a dark screen lit for it, then the pop-up.
+    ui_alert_in_t in = {
+        .fresh = fresh >= 0,
+        .built = s_built,
+        .page = ui_tab_available(UI_TAB_CLAUDE),
+        .alerts = g_ui.set.on[SET_CLAUDE_ALERTS],
+        .full_screen = g_ui.set.on[SET_CLAUDE_FULL],
+        .standby = ui_ambient_active(),
+        .on_page = ui_nav_tab() == UI_TAB_CLAUDE,
+        .dnd = ui_dnd_active(),
+    };
+    ui_alert_t act = ui_alert_decide(&in);
+    if (act.chime) ui_sound_event(UI_SOUND_ATTENTION);
+    if (act.wake) wake_for_alert();
+    if (act.popup == UI_POPUP_NONE) return;
+    if (act.popup == UI_POPUP_FULL && ui_needs_you_open(fresh)) return;  // else the screen is taken: a toast
     char msg[96];
     ui_claude_alert_text(msg, sizeof(msg), fresh, true);
     ui_toast(msg, TK.warn);
@@ -130,6 +137,7 @@ const char *ui_save_all(void)
 {
     bool settings = settings_flush();
     bool list = shop_store_flush();
+    net_flush();
     pair_flush();
     return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
 }
@@ -407,16 +415,9 @@ static void ask_press_cb(lv_event_t *e)
     switch (lv_event_get_code(e)) {
     case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_screen.asleep); break;
     case LV_EVENT_RELEASED: {
-        lv_indev_t *in = lv_indev_active();
-        if (in && s_ask_allow) {
-            lv_point_t pt;
-            lv_area_t coords;
-            lv_indev_get_point(in, &pt);
-            lv_obj_get_coords(s_ask_allow, &coords);
-            if (pt.x < coords.x1 || pt.x > coords.x2 || pt.y < coords.y1 || pt.y > coords.y2) {
-                oc_dialog_cancel_press(&s_ask_dlg);
-                break;
-            }
+        if (s_ask_allow && !ui_release_inside(s_ask_allow)) {
+            oc_dialog_cancel_press(&s_ask_dlg);
+            break;
         }
         oc_dialog_release(&s_ask_dlg);
         break;
@@ -458,11 +459,10 @@ void ui_update_ask_hide(void)
 
 static void ask_build(void)
 {
-    s_ask = ui_box(lv_layer_top());
+    s_ask = ui_layer_box(UI_LAYER_ASK);
     lv_obj_set_size(s_ask, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_ask, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(s_ask, LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_ask, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
 
     lv_obj_t *col = ui_vbox(s_ask, UI_SP_M);
     lv_obj_set_width(col, 560);
@@ -516,8 +516,7 @@ void ui_update_ask(const char *computer, const char *version, bool older, bool g
     memset(&s_ask_cb, 0, sizeof(s_ask_cb));
     if (cb) s_ask_cb = *cb;
     ui_update_ask_hide();
-    ui_ambient_show(false);   // the question must be seen
-    ui_needs_you_close();
+    ui_layer_going_up(UI_LAYER_ASK);  // the question must be seen
     ask_build();
     oc_dialog_open(&s_ask_dlg, lv_tick_get());
     if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, OC_POLL_MS, NULL);
@@ -545,21 +544,21 @@ static void sleep_cb(lv_timer_t *t)
         .standby_on = g_ui.set.on[SET_AMBIENT],
         .idle_off_min = g_ui.set.num[SETN_IDLE_OFF_MIN],
         .standby_min = g_ui.set.num[SETN_STANDBY_MIN],
-        .held = g_ui.hold_ambient != 0,
+        .held = ui_layers_holds_standby(ui_layers_now()),
         .updating = update_visible(),
         .asking = oc_dialog_keeps_screen_lit(&s_ask_dlg),
         .standby_shown = ui_ambient_active(),
     };
     ui_screen_decision_t d = ui_screen_sleep(&s_screen, &in);
     if (d.wake) lv_display_trigger_activity(NULL);
-    if (d.open_standby) ui_ambient_show(true);
+    if (d.open_standby && ui_layer_may_open(UI_LAYER_STANDBY, UI_OPEN_OFFER)) ui_ambient_show(true);
     if (d.changed) {
         bool sleep = d.asleep;
         hub_session_set_screen(!sleep);  // on wake before the redraw: the cover is on its way sooner
         // An invisible sheet over everything while the screen is off, so the touch
         // that wakes it doesn't also press whatever is underneath.
-        if (sleep) ui_keep_wake_catcher_on_top();
         ui_show(s_wake_catcher, sleep);
+        ui_layer_restack();
         if (sleep) {
             ui_nav_launcher(false);
             ui_ambient_show(false);  // the screen wakes up where it was, not on Standby
@@ -576,11 +575,6 @@ static void sleep_cb(lv_timer_t *t)
 }
 
 bool ui_screen_asleep(void) { return s_screen.asleep; }
-
-void ui_keep_wake_catcher_on_top(void)
-{
-    if (s_screen.asleep && s_wake_catcher) lv_obj_move_foreground(s_wake_catcher);
-}
 
 // ---- battery --------------------------------------------------------------------------------
 // Boards without one (the ESP32-S3-Touch-LCD-7) never report anything, and nothing is shown.
@@ -601,9 +595,7 @@ static void power_poll(void)
 // ---- clock tick -----------------------------------------------------------------------------
 static void forget_pc_data(void)
 {
-    // The PC went away: don't keep showing stale numbers.
     uint32_t cleared = ui_model_forget_pc();
-    ui_agents_forget();
     ui_set_album_art(NULL, 0, 0);
     uint32_t told = 0;  // countdowns and sites share an event: once is enough
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -615,14 +607,32 @@ static void forget_pc_data(void)
     accent_retarget(true);
 }
 
+// The board's date turned (or its clock just became set): what is worked out from the date is
+// asked again, once. Weather (today's entry, "Now") and the agenda (a countdown's days) are the
+// two things that read it; their pages, Home's tiles and Standby follow these events.
+static void date_check(void)
+{
+    static int s_ymd;
+    int ymd = ui_wx_clock_now().ymd;  // 0 while the clock is not set
+    if (ymd == s_ymd) return;
+    s_ymd = ymd;
+    if (ymd == 0) return;
+    ui_nav_broadcast(UI_EV_WEATHER);
+    ui_nav_broadcast(UI_EV_AGENDA);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
+    uint32_t session = hub_session_number();  // before the clock is read: see hub_session_dropped
     bool online = hub_session_online();
     if (online != g_ui.online) {
         bool was = g_ui.online;
         g_ui.online = online;
         if (online) g_ui.ever_online = true;
-        if (was && !online) forget_pc_data();
+        if (was && !online) {  // the PC went away: don't keep showing stale numbers
+            forget_pc_data();
+            hub_session_dropped(session);  // the companion is told if this session carries on (`forgot`)
+        }
         ui_nav_broadcast(UI_EV_ONLINE);
         ui_nav_layout();
     }
@@ -633,6 +643,7 @@ static void tick_cb(lv_timer_t *t)
     power_poll();
     if (ui_screen_focus_due(&s_screen, lv_tick_get())) focus_finish(true);
     dnd_check();
+    date_check();
     ui_nav_broadcast(UI_EV_TICK);
     if (t) ui_nav_evict();  // from the timer only: no page's own event is running
 }
@@ -688,11 +699,10 @@ void ui_rebuild(void)
 void ui_init(void)
 {
     settings_load(&g_ui.set);
-    memset(g_ui.hist, 255, sizeof(g_ui.hist));
-    for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
+    ui_model_forget_stats();
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
-    g_ui.media.volume = g_ui.media.reported_vol = -1;
+    g_ui.media.volume = g_ui.media.vol.shown = g_ui.media.vol.reported = -1;
     g_ui.media.shuffle.shown = g_ui.media.shuffle.reported = -1;
     g_ui.media.repeat.shown = g_ui.media.repeat.reported = -1;
     ui_screen_init(&s_screen);
@@ -709,14 +719,24 @@ void ui_init(void)
 
     lv_timer_create(tick_cb, 1000, NULL);
 
-    s_wake_catcher = ui_box(lv_layer_top());
+    s_wake_catcher = ui_layer_box(UI_LAYER_WAKE);
     lv_obj_set_size(s_wake_catcher, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_wake_catcher, wake_pressed, LV_EVENT_PRESSED, NULL);
     ui_screen_start(&s_screen, lv_tick_get());
     lv_timer_create(sleep_cb, 250, NULL);
     bl_apply(false);  // the saved brightness from the start
     ui_sound_init();
+}
+
+void ui_other_computer(void)
+{
+    ui_model_forget_stats();
+    forget_pc_data();
+    if (!g_ui.online) return;  // tick_cb says so when it comes
+    // To the pages it is a computer that just came: waits start again, dots go with their data.
+    ui_nav_broadcast(UI_EV_ONLINE);
+    ui_nav_layout();
 }
 
 void ui_set_capabilities(uint32_t caps)
@@ -897,17 +917,13 @@ void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 
 void ui_show_update(int percent)
 {
-    if (percent >= 0) {
-        ui_ambient_show(false);  // the progress must be seen
-        ui_needs_you_close();
-    }
+    if (percent >= 0) ui_layer_going_up(UI_LAYER_UPDATE);  // the progress must be seen
     if (!s_update) {
         // Built on first use: a plain sheet over everything.
-        s_update = ui_box(lv_layer_top());
+        s_update = ui_layer_box(UI_LAYER_UPDATE);
         lv_obj_set_size(s_update, UI_SCREEN_W, UI_SCREEN_H);
         lv_obj_set_style_bg_color(s_update, UI_HEX(TK.bg), 0);
         lv_obj_set_style_bg_opa(s_update, LV_OPA_COVER, 0);
-        lv_obj_add_flag(s_update, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
         s_update_text = ui_label(s_update, FT.title, TK.text, "");
         lv_obj_align(s_update_text, LV_ALIGN_CENTER, 0, -28);
         s_update_bar = ui_bar(s_update, TK.accent, TK.surface2);
@@ -918,6 +934,7 @@ void ui_show_update(int percent)
         lv_obj_align(hint, LV_ALIGN_CENTER, 0, 64);
     }
     ui_show(s_update, percent >= 0);
+    ui_layer_restack();  // over whatever was opened since it was last up
     if (percent < 0) return;
     if (percent > 100) percent = 100;
     lv_label_set_text_fmt(s_update_text, "%s  %d %%", "Updating", percent);

@@ -26,6 +26,7 @@ static lv_obj_t *s_root[UI_TAB_COUNT], *s_title[UI_TAB_COUNT], *s_actions[UI_TAB
 static lv_obj_t *s_dock, *s_dock_btn[DOCK_APPS + 2], *s_dock_badge[DOCK_APPS + 2], *s_dock_icon[DOCK_APPS + 2];
 static lv_obj_t *s_dock_playing;  // a small dot under Music's button while something plays
 static int s_dock_tab[DOCK_APPS + 2];  // tab per dock button; -1 = "All apps"
+static int s_dock_held;                // the one under the finger as it went down
 static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT], *s_app_line[UI_TAB_COUNT];
 static int s_tab;
 static bool s_sheet_open;
@@ -228,11 +229,15 @@ static void grid_glyph(lv_obj_t *parent, uint32_t color)
     for (int k = 0; k < 4; k++) ui_rect(g, (k % 2) * 12, (k / 2) * 12, 8, 8, color, 3);
 }
 
+// A button opens the app it showed when the finger went down: the dock refills when the computer
+// comes, goes or offers something else.
+static void dock_down_cb(lv_event_t *e) { s_dock_held = s_dock_tab[(int)(intptr_t)lv_event_get_user_data(e)]; }
+
 static void dock_cb(lv_event_t *e)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (s_dock_tab[i] < 0) ui_nav_launcher(!s_sheet_open);
-    else ui_nav_show(s_dock_tab[i]);
+    (void)e;
+    if (s_dock_held < 0) ui_nav_launcher(!s_sheet_open);
+    else ui_nav_show(s_dock_held);
 }
 
 static lv_obj_t *badge(lv_obj_t *parent, int size)
@@ -257,7 +262,8 @@ static void dock_build(lv_obj_t *home)
         lv_obj_set_style_radius(b, UI_R_FULL, 0);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_ext_click_area(b, DOCK_GAP / 2);
-        lv_obj_add_event_cb(b, dock_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(b, dock_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(b, dock_cb, LV_EVENT_CLICKED, NULL);
         s_dock_btn[i] = b;
         s_dock_tab[i] = i == 0 ? UI_TAB_HOME : i == n - 1 ? -1 : UI_TAB_SETTINGS;
     }

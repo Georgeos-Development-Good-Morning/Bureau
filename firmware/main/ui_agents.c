@@ -7,8 +7,10 @@
 #include "ui.h"  // UI_TAB_*
 #include "ui_age.h"
 #include "ui_github_view.h"
+#include "ui_summary.h"
 #include "ui_text.h"
 #include "ui_transit_view.h"
+#include "ui_weather_view.h"
 
 int ui_claude_since_msg(void) { return ui_age_s(ui_model_now(), g_ui.claude_tick); }
 
@@ -46,19 +48,25 @@ void ui_claude_alert_text(char *buf, int n, int i, bool detail)
 }
 
 // Sessions that were blocked in the last message.
-static char s_blocked[UI_CLAUDE_SESSIONS][32];
+static char s_blocked[UI_CLAUDE_SESSIONS][UI_CLAUDE_KEY_LEN];
 static int s_n_blocked;
+static uint32_t s_session;  // the session they were noted in
 
-static const char *session_key(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
-
-int ui_agents_observe(void)
+const char *ui_claude_key(const ui_claude_session_t *s)
 {
-    char now[UI_CLAUDE_SESSIONS][32] = {{0}};  // rows past n are copied too
+    return s->id[0] ? s->id : s->project;
+}
+
+int ui_agents_observe(uint32_t session)
+{
+    if (session != s_session) s_n_blocked = 0;  // a new computer session: everything it says is new
+    s_session = session;
+    char now[UI_CLAUDE_SESSIONS][UI_CLAUDE_KEY_LEN] = {{0}};  // rows past n are copied too
     int n = 0, fresh = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
         const ui_claude_session_t *s = &g_ui.claude.sessions[i];
         if (!ui_claude_blocked(s->state)) continue;
-        snprintf(now[n], sizeof(now[n]), "%s", session_key(s));
+        snprintf(now[n], sizeof(now[n]), "%s", ui_claude_key(s));
         bool seen = false;
         for (int k = 0; k < s_n_blocked; k++) seen |= strcmp(s_blocked[k], now[n]) == 0;
         if (!seen && fresh < 0) fresh = i;
@@ -69,16 +77,8 @@ int ui_agents_observe(void)
     return fresh;
 }
 
-void ui_agents_forget(void) { s_n_blocked = 0; }
-
 // A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
-static int site_down(void)
-{
-    for (int i = 0; i < g_ui.n_sites; i++) {
-        if (g_ui.sites[i].state == UI_SITE_DOWN) return i;
-    }
-    return -1;
-}
+static int site_down(void) { return ui_summary_sites(&g_ui).first_down; }
 
 bool ui_attention(int tab)
 {
@@ -122,30 +122,15 @@ const char *ui_attention_text(int *tab)
 }
 
 // ---- "All apps": one line per app -------------------------------------------------------------
-static int lights_line(char *buf, int n)
-{
-    int on = 0, off = 0, unknown = 0;
-    for (int i = 0; i < g_ui.n_lights; i++) {
-        const ui_light_t *l = &g_ui.lights[i];
-        if (l->scene) continue;
-        if (l->on < 0) unknown++;
-        else if (l->on) on++;
-        else off++;
-    }
-    if (on) return snprintf(buf, n, "%d on", on);
-    if (off && !unknown) return snprintf(buf, n, "All off");  // one that can't be read might be on
-    return 0;
-}
-
 static int agenda_line(char *buf, int n)
 {
-    int down = 0;
-    for (int i = 0; i < g_ui.n_sites; i++) down += g_ui.sites[i].state == UI_SITE_DOWN;
+    int down = ui_summary_sites(&g_ui).down;
     if (down) return snprintf(buf, n, "%d down", down);
     const ui_countdown_t *c = ui_countdown_next();
-    if (!c || c->days < 0) return 0;
-    if (c->days < 2) return snprintf(buf, n, c->days ? "Tomorrow" : "Today");
-    return snprintf(buf, n, "In %d days", c->days);
+    const int days = c ? ui_countdown_left(c) : -1;
+    if (days < 0) return 0;
+    ui_countdown_words(days, buf, n);
+    return (int)strlen(buf);
 }
 
 static int github_line(char *buf, int n)
@@ -192,11 +177,10 @@ bool ui_app_line(int tab, int to_buy, char *buf, int n)
     }
     if (tab == UI_TAB_WEATHER) {
         if (!g_ui.weather.valid) return false;
-        char t[16];
-        int kind = ui_wx_kind(g_ui.weather.code);
-        ui_degrees_text(t, sizeof(t), g_ui.weather.temp);
-        if (kind == UI_WX_UNKNOWN) snprintf(buf, n, "%s", t);
-        else snprintf(buf, n, "%s %s", t, ui_wx_text(kind));
+        ui_wx_view_t wv;
+        ui_weather_view_now(&g_ui, &wv);
+        if (!wv.cond_known) snprintf(buf, n, "%s", wv.temp);
+        else snprintf(buf, n, "%s %s", wv.temp, wv.cond);
         return false;
     }
     if (!g_ui.online) return false;
@@ -216,7 +200,7 @@ bool ui_app_line(int tab, int to_buy, char *buf, int n)
             if (g_ui.shortcuts[i].shows_mic && g_ui.mic == UI_MIC_MUTED) snprintf(buf, n, "Mic muted");
         }
         break;
-    case UI_TAB_LIGHTS: lights_line(buf, n); break;
+    case UI_TAB_LIGHTS: ui_summary_lights_line(&g_ui, buf, n); break;
     case UI_TAB_AGENDA: agenda_line(buf, n); break;
     case UI_TAB_GITHUB: github_line(buf, n); break;
     case UI_TAB_TRANSIT: transit_line(buf, n); break;

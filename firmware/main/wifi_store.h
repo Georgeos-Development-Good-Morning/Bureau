@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pending_save.h"
+
 #define WIFI_STORE_MAX 5
 #define WIFI_SSID_MAX  32  // bytes
 #define WIFI_PASS_MAX  64  // bytes (64 = a raw hex PSK)
@@ -68,6 +70,26 @@ typedef struct {
 // those not seen (they may hide their name), most recent first. Writes up to
 // WIFI_STORE_MAX indices into `order`; returns how many.
 int wifi_list_order(const wifi_list_t *l, const wifi_seen_t *seen, int n_seen, int *order);
+
+// The list as a Pending save (pending_save.h, the fourth one after settings, the shopping list
+// and the pairing book): a change to the list is written at once, and a write that fails is
+// tried again by itself, less and less often, with the list as it is by then. The caller owns the
+// list and the lock around it, and the clock; `write` is wifi_store_save on the board.
+typedef bool (*wifi_write_fn)(const wifi_list_t *l);
+typedef struct {
+    pending_save_t p;
+} wifi_save_t;
+#define WIFI_SAVE_INIT {PENDING_SAVE_INIT(1000, false)}
+// The list changed.
+void wifi_save_edited(wifi_save_t *s, uint32_t now_ms);
+// ms until a write is due: 0 now, -1 nothing to write.
+int32_t wifi_save_due_ms(const wifi_save_t *s, uint32_t now_ms);
+// A wait of `ms` (UINT32_MAX: no limit) cut short at the next write that is due, so a waiting task
+// wakes in time to retry it.
+uint32_t wifi_save_wait_ms(const wifi_save_t *s, uint32_t now_ms, uint32_t ms);
+// Writes the list if a write is pending (due or not: before a restart, right after a change).
+// True when there was nothing to write or the write worked; false: it is still pending.
+bool wifi_save_flush(wifi_save_t *s, const wifi_list_t *l, uint32_t now_ms, wifi_write_fn write);
 
 #ifndef WIFI_STORE_HOST_TEST
 // ---- on the board (NVS) ------------------------------------------------------------------

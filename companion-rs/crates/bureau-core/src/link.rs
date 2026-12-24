@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use rustls::pki_types::CertificateDer;
 
 use crate::boardhttp::BoardHttp;
+use crate::command;
 use crate::config::BoardConfig;
 use crate::credentials::{self, Credentials, LoadError};
 use crate::keyring::CredentialStore;
@@ -39,7 +40,7 @@ pub type BoardSocket = WebSocketStream<TlsStream<TcpStream>>;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
     /// No board token is saved (or `$BUREAU_TOKEN` is empty).
-    #[error("no board token: pair this computer with `bureau pair`")]
+    #[error("no board token: pair this computer with `{}`", command::run("pair"))]
     NotPaired,
     /// What was saved can't be used: paired without encryption, the certificate missing or not
     /// the one the token's record names, or a token with characters no board accepts.
@@ -58,7 +59,13 @@ pub enum LinkError {
     /// Another companion has the board: `busy`, or `replaced` (it took over), and the computer
     /// the board names (may be empty).
     #[error("{}", describe_busy(code, by))]
-    Busy { code: String, by: String },
+    Busy {
+        code: String,
+        by: String,
+        /// What the board says of its firmware: which, and whether it is on trial.
+        firmware: Option<String>,
+        trial: Option<bool>,
+    },
     /// The connection was made but the sign-in went wrong (the board hung up, said something
     /// else than `welcome`, or nothing in time).
     #[error("{0}")]
@@ -368,7 +375,17 @@ where
     };
     match Message::decode(&text).map(|m| classify_reply(&m, &[token])) {
         Ok(Reply::Welcome(w)) => Ok(w),
-        Ok(Reply::Busy { code, by }) => Err(LinkError::Busy { code, by }),
+        Ok(Reply::Busy {
+            code,
+            by,
+            firmware,
+            trial,
+        }) => Err(LinkError::Busy {
+            code,
+            by,
+            firmware,
+            trial,
+        }),
         Ok(Reply::Refused { code }) => Err(LinkError::Refused(code)),
         Ok(Reply::Unexpected(t)) => Err(LinkError::Lost(format!("expected welcome, got {t}"))),
         Err(e) => Err(LinkError::Lost(format!("bad answer: {e}"))),
@@ -758,7 +775,9 @@ mod tests {
             e,
             LinkError::Busy {
                 code: "busy".into(),
-                by: "DESK".into()
+                by: "DESK".into(),
+                firmware: None,
+                trial: None,
             }
         );
         assert_eq!(

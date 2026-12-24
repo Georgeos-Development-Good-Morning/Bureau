@@ -163,6 +163,17 @@ fn config() {
 #[test]
 fn transit() {
     good("transit", json!({}));
+    good("transit", json!({"age_s": 130}));
+    bad(
+        "transit",
+        json!({"age_s": -1}),
+        "'age_s' must be a whole number",
+    );
+    bad(
+        "transit",
+        json!({"age_s": 1.5}),
+        "'age_s' must be a whole number",
+    );
     good(
         "transit",
         json!({"lines": [{"id": "1", "status": "alert", "text": "Delay"}],

@@ -229,3 +229,5 @@ const char *tls_identity_fingerprint(void)
 bool tls_identity_pairing_ready(void) { return tls_identity_fingerprint()[0] != 0; }
 
 bool tls_identity_renew(void) { s_n_pcs = 0; return true; }
+
+void net_flush(void) {}

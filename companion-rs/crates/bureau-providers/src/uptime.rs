@@ -203,6 +203,7 @@ impl Feed for UptimeFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }

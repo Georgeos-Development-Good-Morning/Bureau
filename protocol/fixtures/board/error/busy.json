@@ -3,6 +3,8 @@
   "type": "error",
   "data": {
     "code": "busy",
-    "by": "desk"
+    "by": "desk",
+    "firmware": "0.4.8117",
+    "trial": false
   }
 }

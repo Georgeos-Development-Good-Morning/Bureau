@@ -40,7 +40,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::lenient::{self, Loose, Obj};
-use crate::web::{Clock, Method, WebError, WebGet, WebReply, WebRequest};
+use crate::web::{Clock, Method, Trouble, WebError, WebGet, WebReply, WebRequest};
 
 pub mod repos;
 
@@ -54,6 +54,8 @@ pub use bureau_core::config::github::MAX_REPOS;
 pub const CI_ROWS: usize = 4;
 /// Actions minutes are asked this often (they change slowly and the endpoint is a billing one).
 const MINUTES_PERIOD_S: f64 = 60.0 * 60.0;
+/// ...and the last number is shown this long while they can't be read, within its month.
+const MINUTES_KEPT_S: f64 = 6.0 * 60.0 * 60.0;
 /// A part that fails keeps its last good value this long.
 pub const STALE_S: f64 = 60.0 * 60.0;
 const MAX_BYTES: usize = 4 << 20;
@@ -376,8 +378,16 @@ struct Cached {
     etag: Option<String>,
 }
 
-#[derive(Default)]
+/// One answer about the month's Actions minutes.
+#[derive(Clone, Copy)]
+struct Minutes {
+    at: f64,
+    month: (i16, i8),
+    used: u64,
+}
+
 struct Inner {
+    trouble: Trouble,
     cache: HashMap<String, Cached>,
     /// The token was refused: no more calls until the companion restarts.
     disabled: bool,
@@ -386,8 +396,10 @@ struct Inner {
     /// The last message's pull requests: board id -> (configured repository, number). The URL is
     /// built from these when asked, never taken from GitHub.
     pr_urls: HashMap<String, (String, u64)>,
-    /// The month's Actions minutes: when last asked (`Clock::mono`) and what it said.
-    minutes: Option<(f64, Option<u64>)>,
+    /// The month's Actions minutes: when last asked (`Clock::mono`) and in which month, and the last
+    /// answer.
+    minutes_asked: Option<(f64, (i16, i8))>,
+    minutes: Option<Minutes>,
 }
 
 /// Why a part gave nothing new.
@@ -459,7 +471,15 @@ impl Github {
             minutes_meter: config.minutes,
             web,
             clock,
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner {
+                trouble: Trouble::new("the token was refused; off until the companion restarts"),
+                cache: HashMap::new(),
+                disabled: false,
+                held_until: 0.0,
+                pr_urls: HashMap::new(),
+                minutes_asked: None,
+                minutes: None,
+            }),
             warn: WarnBudget::default(),
         }
     }
@@ -590,6 +610,7 @@ impl Github {
         }
         match self.fetch(local401, key, path, body, parse) {
             Ok((value, etag)) => {
+                self.inner().trouble.worked(key);
                 self.inner().cache.insert(
                     key.to_owned(),
                     Cached {
@@ -603,6 +624,7 @@ impl Github {
             Err(Fail::Skipped) => {}
             Err(Fail::Rejected) => {
                 let mut inner = self.inner();
+                inner.trouble.refused();
                 if !inner.disabled {
                     inner.disabled = true;
                     tracing::warn!(
@@ -610,23 +632,39 @@ impl Github {
                     );
                 }
             }
-            Err(Fail::Limited(wait)) => self.warn.warn_from(
-                "GitHub",
-                format_args!(
-                    "GitHub rate limit reached on {what}; not asking again for {}s",
-                    wait as u64
-                ),
-            ),
-            Err(Fail::Other(why)) => self.warn.warn_from(
-                "GitHub",
-                format_args!("GitHub {what} failed: {}", printable(&why, 200)),
-            ),
+            Err(Fail::Limited(wait)) => {
+                self.inner().trouble.failing(
+                    key,
+                    &format!("rate limited (next try in {} s)", wait as u64),
+                );
+                self.warn.warn_from(
+                    "GitHub",
+                    format_args!(
+                        "GitHub rate limit reached on {what}; not asking again for {}s",
+                        wait as u64
+                    ),
+                );
+            }
+            Err(Fail::Other(why)) => {
+                self.inner()
+                    .trouble
+                    .failing(key, &format!("{what}: {}", printable(&why, 80)));
+                self.warn.warn_from(
+                    "GitHub",
+                    format_args!("GitHub {what} failed: {}", printable(&why, 200)),
+                );
+            }
         }
         self.inner()
             .cache
             .get(key)
             .filter(|c| now - c.at <= STALE_S)
             .map(|c| c.value.clone())
+    }
+
+    /// Why the last tries failed (what is shown is the last good value), when they did.
+    pub fn trouble(&self) -> Option<String> {
+        self.inner().trouble.text()
     }
 
     /// Blocking (network). The `github` payload; a part that fails is left out (once its last
@@ -743,20 +781,28 @@ impl Github {
     }
 
     /// The `minutes.github` object: the month's Actions minutes used (and the allowance when the
-    /// person set it). Asked about once an hour, whatever the answer; None when never read.
+    /// person set it). Asked about once an hour and as a month begins, whatever the answer; None when never read, or not
+    /// for hours. A number of last month's is never this month's.
     fn minutes(&self) -> Option<Value> {
         let now = self.clock.mono();
-        let held = self.inner().minutes;
-        let used = match held {
-            Some((at, used)) if now - at < MINUTES_PERIOD_S => used,
-            _ => {
-                let fresh = self.read_minutes();
-                // A failed read keeps the last good number for an hour.
-                let used = fresh.or(held.and_then(|(at, u)| (now - at <= STALE_S).then_some(u)?));
-                self.inner().minutes = Some((now, used));
-                used
+        let month = repos::year_month(self.clock.now());
+        let asked = self.inner().minutes_asked;
+        if asked.is_none_or(|(at, of)| of != month || now - at >= MINUTES_PERIOD_S) {
+            let fresh = self.read_minutes();
+            let mut inner = self.inner();
+            inner.minutes_asked = Some((now, month));
+            if let Some(used) = fresh {
+                inner.minutes = Some(Minutes {
+                    at: now,
+                    month,
+                    used,
+                });
             }
-        }?;
+        }
+        let held = self.inner().minutes;
+        let used = held
+            .filter(|m| m.month == month && now - m.at <= MINUTES_KEPT_S)?
+            .used;
         Some(match self.included {
             Some(included) => json!({"used": used, "included": included}),
             None => json!({"used": used}),
@@ -822,11 +868,35 @@ impl Github {
 /// source outlives this feed and a session (cache, ETags, limits).
 pub struct GithubFeed {
     source: Arc<Github>,
+    /// When (on the source's clock) the ages in the last message were true.
+    aged_at: f64,
 }
 
 impl GithubFeed {
     pub fn new(source: Arc<Github>) -> Self {
-        Self { source }
+        Self {
+            source,
+            aged_at: 0.0,
+        }
+    }
+}
+
+/// Every age in a `github` message, `by` seconds later. The keys are the ones `repos::entry`
+/// writes, wherever they are in it.
+fn grow_ages(value: &mut Value, by: u64) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                match v.as_u64() {
+                    Some(age) if key == "age_s" || key == "last_commit_age_s" => {
+                        *v = age.saturating_add(by).min(repos::COUNT_MAX).into();
+                    }
+                    _ => grow_ages(v, by),
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| grow_ages(v, by)),
+        _ => {}
     }
 }
 
@@ -844,6 +914,7 @@ impl Feed for GithubFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }
@@ -857,7 +928,23 @@ impl Feed for GithubFeed {
     }
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(Some(self.source.read()))
+        let payload = self.source.read();
+        self.aged_at = self.source.clock.mono();
+        Ok(Some(payload))
+    }
+
+    /// The last message with its ages grown by the time since: the board counts on from the
+    /// moment a message comes.
+    fn remembered(&mut self, last: &Payload) -> Payload {
+        let by = (self.source.clock.mono() - self.aged_at).max(0.0).floor();
+        self.aged_at += by; // what is returned is the next `last`
+        let mut now = last.clone();
+        now.values_mut().for_each(|v| grow_ages(v, by as u64));
+        now
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.source.trouble()
     }
 }
 

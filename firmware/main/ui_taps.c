@@ -7,7 +7,9 @@
 
 #include "ui_model.h"
 
+// A pool: an entry is found by its light's id, wherever the light is in the list now.
 static ui_tap_t s_tap[UI_MAX_LIGHTS];
+static char s_hold[sizeof(((ui_tap_t *)0)->id)];  // the light a finger is down on
 static ui_vis_tap_t s_vis[UI_VIS_SLOTS];
 static char s_vis_reason[UI_ACT_ERROR_LEN];
 static char s_vis_sent[UI_ACT_ID_LEN];
@@ -16,6 +18,29 @@ static uint32_t s_refusals;
 static void set(ui_tap_t *t, int state) { t->state = (uint8_t)state; t->at = ui_model_now(); }
 
 static bool busy(const ui_tap_t *t) { return t->state != TAP_NONE; }
+
+// Where the light `id` is in g_ui.lights now; -1 when it is not there.
+static int place_of(const char *id)
+{
+    for (int i = 0; id[0] && i < g_ui.n_lights; i++) {
+        if (strcmp(g_ui.lights[i].id, id) == 0) return i;
+    }
+    return -1;
+}
+
+static ui_tap_t *slot_of(const char *id)
+{
+    for (int k = 0; id[0] && k < UI_MAX_LIGHTS; k++) {
+        if (busy(&s_tap[k]) && strcmp(s_tap[k].id, id) == 0) return &s_tap[k];
+    }
+    return NULL;
+}
+
+static uint8_t bit_of(const ui_tap_t *t)
+{
+    int i = place_of(t->id);
+    return i >= 0 ? (uint8_t)(1u << i) : 0;
+}
 
 bool ui_taps_rgb_near(int32_t a, int32_t b)
 {
@@ -28,7 +53,8 @@ bool ui_taps_rgb_near(int32_t a, int32_t b)
 const ui_tap_t *ui_tap(int i)
 {
     static const ui_tap_t none;
-    return i >= 0 && i < UI_MAX_LIGHTS ? &s_tap[i] : &none;
+    const ui_tap_t *t = i >= 0 && i < g_ui.n_lights ? slot_of(g_ui.lights[i].id) : NULL;
+    return t ? t : &none;
 }
 
 bool ui_taps_pending(int i) { return ui_tap(i)->state == TAP_PENDING; }
@@ -42,8 +68,8 @@ int ui_taps_want(int i)
 uint8_t ui_taps_pending_mask(void)
 {
     uint8_t m = 0;
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        if (s_tap[i].state == TAP_PENDING) m |= (uint8_t)(1u << i);
+    for (int i = 0; i < g_ui.n_lights && i < UI_MAX_LIGHTS; i++) {
+        if (ui_taps_pending(i)) m |= (uint8_t)(1u << i);
     }
     return m;
 }
@@ -62,14 +88,18 @@ bool ui_taps_busy(void)
 const char *ui_taps_tap(int i, int verb, int on, int32_t arg)
 {
     if (i < 0 || i >= UI_MAX_LIGHTS || i >= g_ui.n_lights) return NULL;
-    ui_tap_t *t = &s_tap[i];
+    const ui_light_t *l = &g_ui.lights[i];
+    ui_tap_t *t = slot_of(l->id);
+    for (int k = 0; !t && k < UI_MAX_LIGHTS; k++) {
+        if (!busy(&s_tap[k])) t = &s_tap[k];
+    }
+    if (!t) return NULL;  // every entry is in use (never with a list of UI_MAX_LIGHTS)
     if (t->state == TAP_PENDING) {
         if (verb == TAP_TOGGLE && t->verb == TAP_TOGGLE) return NULL;  // a double tap is one request
         if (verb == TAP_SET && t->verb == TAP_SET && t->on == on) return NULL;
     }
     // A scene is never pending: while it still reads "Sent" a second tap is a double tap.
     if (verb == TAP_RUN && t->state == TAP_SENT && t->verb == TAP_RUN) return NULL;
-    const ui_light_t *l = &g_ui.lights[i];
     // A scene the light doesn't have is refused before anything changes.
     if (verb == TAP_SCENE && (arg < 0 || arg >= l->n_scenes)) return NULL;
     snprintf(t->id, sizeof(t->id), "%s", l->id);
@@ -122,12 +152,12 @@ static bool satisfied(const ui_tap_t *t, const ui_light_t *l)
 uint8_t ui_taps_settle(void)
 {
     uint8_t changed = 0;
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        ui_tap_t *t = &s_tap[i];
+    for (int k = 0; k < UI_MAX_LIGHTS; k++) {
+        ui_tap_t *t = &s_tap[k];
         if (!busy(t)) continue;
-        if (i >= g_ui.n_lights || strcmp(t->id, g_ui.lights[i].id) != 0) {
-            t->state = TAP_NONE;  // the list changed under us
-            changed |= (uint8_t)(1u << i);
+        int i = place_of(t->id);
+        if (i < 0) {
+            t->state = TAP_NONE;  // its light is gone
             continue;
         }
         if (t->state != TAP_PENDING) continue;
@@ -147,16 +177,17 @@ uint8_t ui_taps_refuse(const ui_action_result_t *res)
     // Only a refusal changes anything: a colour still waits for the light to show it, and a
     // scene stays "Sent".
     if (!res || res->kind != UI_ACT_LIGHT || res->ok) return 0;
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        ui_tap_t *t = &s_tap[i];
+    for (int k = 0; k < UI_MAX_LIGHTS; k++) {
+        ui_tap_t *t = &s_tap[k];
         if (!busy(t) || t->state == TAP_FAILED) continue;
+        int i = place_of(t->id);
         // A group's action can fail on some members whatever it asked ("1 of 2 failed"): any verb fails it.
-        bool group = i < g_ui.n_lights && g_ui.lights[i].group_count && strcmp(t->id, g_ui.lights[i].id) == 0;
+        bool group = i >= 0 && g_ui.lights[i].group_count;
         if ((!group && t->verb != TAP_RGB && t->verb != TAP_CT && t->verb != TAP_SCENE) || strcmp(t->sent, res->id) != 0) continue;
         set(t, TAP_FAILED);
         t->refused = true;
         snprintf(t->reason, sizeof(t->reason), "%s", res->error);
-        changed |= (uint8_t)(1u << i);
+        changed |= bit_of(t);
     }
     // A refused hide / show ("<id>:hide|show"): the companion keeps what it had, so the switch goes back with a reason.
     bool vis_changed = false;
@@ -191,17 +222,29 @@ uint8_t ui_taps_tick(void)
                 [TAP_FAILED] = {TAP_FAILED_MS, TAP_NONE}};
     uint8_t changed = 0;
     uint32_t now = ui_model_now();
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        ui_tap_t *t = &s_tap[i];
+    for (int k = 0; k < UI_MAX_LIGHTS; k++) {
+        ui_tap_t *t = &s_tap[k];
         if (!busy(t) || now - t->at < RULE[t->state].ms) continue;
         set(t, RULE[t->state].next);
-        changed |= (uint8_t)(1u << i);
+        changed |= bit_of(t);
     }
     return changed;
 }
 
+void ui_taps_hold(int i)
+{
+    s_hold[0] = 0;
+    if (i >= 0 && i < g_ui.n_lights) snprintf(s_hold, sizeof(s_hold), "%s", g_ui.lights[i].id);
+}
+
+int ui_taps_held(int fallback)
+{
+    return s_hold[0] ? place_of(s_hold) : fallback;
+}
+
 void ui_taps_clear(void)
 {
+    memset(s_hold, 0, sizeof(s_hold));
     memset(s_tap, 0, sizeof(s_tap));
     memset(s_vis, 0, sizeof(s_vis));
     s_vis_reason[0] = 0;

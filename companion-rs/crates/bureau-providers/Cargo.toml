@@ -71,6 +71,8 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 # A fake GitHub on 127.0.0.1 for the GitHub feed's tests (ETag, rate limit, errors, minutes): never
 # the real API. Test code only; hyper is already in the tree through reqwest, and no TLS comes with it.
 wiremock = "0.6.5"
+# The board in process for the test of a board that forgets (it shares no code with bureau-core).
+bureau-mock-board = { path = "../bureau-mock-board" }
 # Snapshots of the outgoing `github` message.
 insta = { version = "=1.43.2", features = ["json"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

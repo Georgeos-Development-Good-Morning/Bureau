@@ -53,6 +53,10 @@ pub struct Policy {
     /// it lights up again. `None`: the screen makes no difference. Not for a feed that asks the
     /// internet: every touch that wakes the board would then be a request.
     pub dark: Option<Duration>,
+    /// A read of this feed asks the internet. The board's `forgot` is then answered from what the
+    /// feed said last (`Feed::remembered`), never by a read: PROTOCOL.md promises the board's
+    /// forgetting costs no request.
+    pub internet: bool,
 }
 
 impl Policy {
@@ -64,6 +68,7 @@ impl Policy {
             backoff: false,
             steady: false,
             dark: None,
+            internet: false,
         }
     }
 }
@@ -96,9 +101,31 @@ pub trait Feed: Send + 'static {
     fn pace(&self) -> Option<Duration> {
         None
     }
+    /// Why the reading just sent is not a good one, when it is not: a service that failed or
+    /// refused the key, while the feed keeps showing what it had. A short reason that carries no
+    /// key, token or address. The Status page shows it as trouble beside the feed's last good
+    /// reading; the board gets the reading as usual. Asked after every successful read.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
     /// The next reading will be sent even if it equals the last (an action asked for a refresh):
     /// a feed that holds back readings of its own must forget what it held back.
     fn resend(&mut self) {}
+    /// The board forgot what it was sent (PROTOCOL.md `forgot`): everything this feed sent goes
+    /// again, as after `welcome`. The runner has dropped what it remembered of the last message
+    /// and calls this in place of `resend`. A feed that holds back more than its next reading
+    /// (the album cover) forgets that too; the default is `resend`. It must not ask the
+    /// internet: a source keeps its own cache and backoff.
+    fn forgot(&mut self) {
+        self.resend();
+    }
+    /// What to send again when the board forgot (`forgot`) and this feed's `policy().internet`:
+    /// `last`, the message it sent last, as it is now, from what it remembers and without
+    /// asking the internet. The default is `last` itself; a feed whose message ages (departures
+    /// counted down, a day's countdown) answers from its memory instead.
+    fn remembered(&mut self, last: &Payload) -> Payload {
+        last.clone()
+    }
     /// The session ended (the receiving side is gone): let go of whatever is only needed while
     /// connected, such as worker threads. The feed may be used again by `begin` for the next one.
     /// Not called for a feed that overran and was abandoned.
@@ -166,6 +193,9 @@ pub struct FeedSet {
     telemetry: Arc<Telemetry>,
     /// Whether the board's screen is lit, as the session last heard.
     screen: watch::Sender<bool>,
+    /// Counts the times the board said it forgot (PROTOCOL.md `forgot`); each feed sends again
+    /// for every one.
+    forgot: watch::Sender<u32>,
     turns: Turns,
 }
 
@@ -194,6 +224,7 @@ impl FeedSet {
             entries,
             telemetry: Arc::default(),
             screen: watch::Sender::new(true),
+            forgot: watch::Sender::new(0),
             turns: Turns::default(),
         }
     }
@@ -214,6 +245,13 @@ impl FeedSet {
     /// Follows the board's screen in `screen` (the session's) instead of one that is always lit.
     pub fn watching(mut self, screen: watch::Sender<bool>) -> Self {
         self.screen = screen;
+        self
+    }
+
+    /// Sends everything again each time `forgot` counts up (the session's: the board said it
+    /// forgot), by the same refresh as an action's, whatever each feed's rhythm.
+    pub fn forgetting(mut self, forgot: watch::Sender<u32>) -> Self {
+        self.forgot = forgot;
         self
     }
 
@@ -248,7 +286,10 @@ impl FeedSet {
                 tx.clone(),
                 on_error.clone(),
                 self.telemetry.clone(),
-                self.screen.subscribe(),
+                Signals {
+                    screen: self.screen.subscribe(),
+                    forgot: self.forgot.subscribe(),
+                },
                 self.turns.of(entry_name),
             ));
         }
@@ -259,6 +300,14 @@ impl FeedSet {
             }
         }
     }
+}
+
+/// What the session tells a feed while it runs.
+struct Signals {
+    /// Whether the board's screen is lit.
+    screen: watch::Receiver<bool>,
+    /// Counts the times the board forgot what it was sent.
+    forgot: watch::Receiver<u32>,
 }
 
 /// The wait after `failures` failures in a row: doubling, never above `max(period, MAX_BACKOFF)`.
@@ -276,7 +325,7 @@ async fn run_one<F>(
     tx: mpsc::Sender<Outgoing>,
     on_error: F,
     telemetry: Arc<Telemetry>,
-    mut screen: watch::Receiver<bool>,
+    signals: Signals,
     turn: Arc<Semaphore>,
 ) where
     F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
@@ -288,6 +337,10 @@ async fn run_one<F>(
         refresh,
         ..
     } = entry;
+    let Signals {
+        mut screen,
+        mut forgot,
+    } = signals;
     let failed = |why: &str| {
         telemetry.feed_failed(name, why);
         on_error(name, Some(why));
@@ -375,7 +428,14 @@ async fn run_one<F>(
                 Ok(Ok(payload)) => {
                     failures = 0;
                     telemetry.read_now(name, payload.as_ref());
-                    on_error(name, None);
+                    match caught(|| feed.trouble()) {
+                        Some(Some(why)) => failed(&why),
+                        Some(None) => on_error(name, None),
+                        None => {
+                            failed(PANICKED);
+                            break;
+                        }
+                    }
                     if let Some(map) = payload
                         && (policy.always || last.as_ref() != Some(&map))
                     {
@@ -425,6 +485,22 @@ async fn run_one<F>(
                     () = refresh.notified() => {
                         last = None;
                         break caught(|| feed.resend()).is_some();
+                    }
+                    Ok(()) = forgot.changed() => {
+                        if policy.internet && let Some(was) = last.clone() {
+                            // No request for it: the board gets what the feed said, as it is now.
+                            let Some(now) = caught(|| feed.remembered(&was)) else {
+                                break false;
+                            };
+                            last = Some(now.clone());
+                            if tx.send(Outgoing::Json(Message::new(name, now))).await.is_err() {
+                                end(feed);
+                                return;
+                            }
+                        } else {
+                            last = None;
+                            break caught(|| feed.forgot()).is_some();
+                        }
                     }
                     Ok(()) = screen.changed() => {
                         // Lit again after a round that held back: the rest goes out now. (A screen
@@ -594,6 +670,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         }
     }
 
@@ -1026,6 +1103,201 @@ mod tests {
         refresher.refresh();
         rx.recv().await.unwrap();
         assert!(t0.elapsed() < Duration::from_secs(1000));
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    /// A source that fails but still has something to show: the board gets it, the Status page
+    /// shows the trouble beside the last good reading.
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_in_trouble_still_sends_and_the_trouble_is_noted() {
+        struct Shaky(Arc<std::sync::atomic::AtomicBool>);
+        impl Feed for Shaky {
+            fn name(&self) -> &'static str {
+                "stats"
+            }
+            fn policy(&self) -> Policy {
+                always(1)
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                vec![]
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(Some(map(json!({"kept": true}))))
+            }
+            fn trouble(&self) -> Option<String> {
+                self.0
+                    .load(SeqCst)
+                    .then(|| "the service refused the key".to_string())
+            }
+        }
+        let bad = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let telemetry = Arc::new(Telemetry::default());
+        let (tx, mut rx) = mpsc::channel(8);
+        let (log, on_error) = recorder();
+        let flag = bad.clone();
+        let set = FeedSet::new(vec![spec(move || Box::new(Shaky(flag.clone())))])
+            .noting_to(telemetry.clone());
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        assert_eq!(kind(&rx.recv().await.unwrap()), "stats", "still sent");
+        let feeds = telemetry.snapshot_now().feeds;
+        assert_eq!(
+            feeds[0].error.as_deref(),
+            Some("the service refused the key")
+        );
+        assert!(
+            feeds[0].last_ok_age_s.is_some(),
+            "the last good reading is still there"
+        );
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("refused the key"))
+        );
+        bad.store(false, SeqCst);
+        assert_eq!(kind(&rx.recv().await.unwrap()), "stats");
+        assert_eq!(
+            telemetry.snapshot_now().feeds[0].error,
+            None,
+            "better again"
+        );
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    /// A feed that asks the internet is answered from its memory when the board forgot: no read.
+    #[tokio::test(start_paused = true)]
+    async fn forgot_costs_a_feed_that_asks_the_internet_no_read() {
+        struct Web {
+            reads: Arc<AtomicU32>,
+            asked: Arc<AtomicU32>,
+        }
+        impl Feed for Web {
+            fn name(&self) -> &'static str {
+                "transit"
+            }
+            fn policy(&self) -> Policy {
+                Policy {
+                    internet: true,
+                    ..Policy::new(Duration::from_secs(1000))
+                }
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                vec![]
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                self.reads.fetch_add(1, SeqCst);
+                Ok(Some(map(json!({"age_s": 0}))))
+            }
+            fn remembered(&mut self, last: &Payload) -> Payload {
+                let n = self.asked.fetch_add(1, SeqCst) + 1;
+                let mut now = last.clone();
+                now.insert("age_s".into(), (u64::from(n) * 60).into());
+                now
+            }
+            fn forgot(&mut self) {
+                panic!("an internet feed is not read again");
+            }
+        }
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_, on_error) = recorder();
+        let (reads, asked) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let (r, a) = (reads.clone(), asked.clone());
+        let (forgot, _) = watch::channel(0u32);
+        let set = FeedSet::new(vec![spec(move || {
+            Box::new(Web {
+                reads: r.clone(),
+                asked: a.clone(),
+            })
+        })])
+        .forgetting(forgot.clone());
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        assert_eq!(kind(&rx.recv().await.unwrap()), "transit");
+        for n in 1..=3u64 {
+            forgot.send_modify(|c| *c += 1);
+            let Outgoing::Json(m) = rx.recv().await.unwrap() else {
+                panic!("a message")
+            };
+            assert_eq!(
+                m.data["age_s"],
+                json!(n * 60),
+                "aged from memory, each time"
+            );
+        }
+        assert_eq!(
+            reads.load(SeqCst),
+            1,
+            "one read, however often the board forgot"
+        );
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    /// What the board's `forgot` does to every feed at once: each sends its current message again,
+    /// unchanged, at once, through `forgot` (not by a read of its own rhythm).
+    #[tokio::test(start_paused = true)]
+    async fn forgot_makes_every_feed_send_again_unchanged() {
+        struct Quiet {
+            name: &'static str,
+            forgots: Arc<AtomicU32>,
+        }
+        impl Feed for Quiet {
+            fn name(&self) -> &'static str {
+                self.name
+            }
+            fn policy(&self) -> Policy {
+                Policy::new(Duration::from_secs(1000)) // not `always`: unchanged is held back
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                vec![]
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(Some(map(json!({"same": true}))))
+            }
+            fn forgot(&mut self) {
+                self.forgots.fetch_add(1, SeqCst);
+            }
+        }
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_, on_error) = recorder();
+        let forgots = Arc::new(AtomicU32::new(0));
+        let specs = ["a", "b"]
+            .map(|name| {
+                let forgots = forgots.clone();
+                spec(move || {
+                    Box::new(Quiet {
+                        name,
+                        forgots: forgots.clone(),
+                    })
+                })
+            })
+            .to_vec();
+        let (forgot, _) = watch::channel(0u32);
+        let set = FeedSet::new(specs).forgetting(forgot.clone());
+        let t0 = Instant::now();
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        let mut first = vec![
+            kind(&rx.recv().await.unwrap()),
+            kind(&rx.recv().await.unwrap()),
+        ];
+        first.sort();
+        assert_eq!(first, ["a", "b"]);
+        forgot.send_modify(|n| *n += 1);
+        let mut again = vec![
+            kind(&rx.recv().await.unwrap()),
+            kind(&rx.recv().await.unwrap()),
+        ];
+        again.sort();
+        assert_eq!(again, ["a", "b"], "both sent again, though nothing changed");
+        assert_eq!(forgots.load(SeqCst), 2);
+        assert!(
+            t0.elapsed() < Duration::from_secs(1000),
+            "not at their own rhythm"
+        );
+        // Only what was asked: no third message comes by itself.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(rx.try_recv().is_err());
         drop(rx);
         task.await.unwrap();
     }

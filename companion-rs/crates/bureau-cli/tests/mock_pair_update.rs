@@ -268,39 +268,73 @@ async fn the_boards_no_and_its_refusals_reach_the_client_as_the_firmware_words_t
     assert!(matches!(upload, Some(Upload::Installed(_))), "{upload:?}");
 }
 
-#[tokio::test]
-async fn a_board_that_rolls_back_is_seen_to_run_the_old_firmware() {
+/// `bureau update` against the mock board's real trial (restart, the session dropped, `trial: true`
+/// for a while, then the ending): what it concludes and the exit code.
+async fn update_ending(ending: &[&str]) -> (i32, String) {
+    use bureau_cli::console::Console;
+    use bureau_core::update_fate::Limits;
+    struct Said(Vec<String>);
+    impl Console for Said {
+        fn ask(&mut self, _prompt: &str) -> String {
+            String::new()
+        }
+        fn say(&mut self, line: &str) {
+            self.0.push(line.to_string());
+        }
+        fn progress(&mut self, _text: &str) {}
+    }
     let tmp = tempfile::tempdir().unwrap();
-    let mock = start_mock(
-        tmp.path(),
-        true,
-        &[
-            "--pair-code",
-            CODE,
-            "--firmware",
-            "0.3.17",
-            "--ota-rollback",
-        ],
-    );
+    let mut args = vec!["--pair-code", CODE, "--firmware", "0.3.17"];
+    args.extend_from_slice(&["--ota-away", "0.4", "--ota-trial", "0.8"]);
+    args.extend_from_slice(ending);
+    let mock = start_mock(tmp.path(), true, &args);
     let creds = paired(&mock, tmp.path()).await;
-    let (_, upload) = conversation(&mock, &creds, &image("0.3.18", 5000), false).await;
+    let file = tmp.path().join("bureau.bin");
+    std::fs::write(&file, image("0.3.18", 5000)).unwrap();
+    let params = bureau_cli::firmware::UpdateParams {
+        link: BoardLink::with_credentials("127.0.0.1", mock.port, creds),
+        file: &file,
+        force: false,
+        verify: true,
+        computer: "TEST-PC",
+        version: "0.3.0",
+        poll: Duration::from_millis(20),
+        limits: Limits {
+            decide_within: Duration::from_secs(5),
+            restart_within: Duration::from_secs(3),
+        },
+        verify_every: Duration::from_millis(60),
+    };
+    let mut said = Said(Vec::new());
+    let code = bureau_cli::firmware::update(&params, &mut said, &AtomicBool::new(false)).await;
+    (code, said.0.join("\n"))
+}
+
+#[tokio::test]
+async fn an_update_the_board_keeps_after_its_trial_is_a_success() {
+    let (code, out) = update_ending(&["--ota-ending", "kept"]).await;
+    assert_eq!(code, 0, "{out}");
     assert!(
-        matches!(upload, Some(Upload::Installed(_))),
-        "the board took the upload: {upload:?}"
+        out.contains("on trial") && out.contains("has kept it"),
+        "{out}"
     );
-    let fw = board_firmware(
-        &BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone()),
-        "0.3.0",
-        "TEST-PC",
-        LIMIT,
-        Duration::from_millis(200),
-    )
-    .await;
-    assert_eq!(
-        fw,
-        Ok(Some("0.3.17".into())),
-        "and then came back on the old one"
-    );
+}
+
+#[tokio::test]
+async fn a_board_that_crashes_during_its_trial_has_gone_back_not_a_success() {
+    let (code, out) = update_ending(&["--ota-ending", "crashes"]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the board runs 0.3.17, not 0.3.18"), "{out}");
+}
+
+#[tokio::test]
+async fn a_board_that_never_returns_or_stays_on_trial_is_never_a_success() {
+    let (code, out) = update_ending(&["--ota-ending", "vanishes"]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("didn't come back"), "{out}");
+    let (code, out) = update_ending(&["--ota-ending", "no-wifi"]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("still on trial"), "{out}");
 }
 
 #[tokio::test]

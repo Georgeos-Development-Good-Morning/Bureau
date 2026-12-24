@@ -30,28 +30,29 @@ pub const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
 pub const LOCK_NAME: &str = "pairing.lock";
 
 /// What the board's `error` codes mean to a person.
-fn explain(code: &str) -> Option<&'static str> {
+fn explain(code: &str) -> Option<String> {
+    let pair = crate::command::run("pair");
     Some(match code {
         "bad_code" => {
-            "that code is wrong. Check the code on the board's screen and run `bureau pair` again."
+            format!("that code is wrong. Check the code on the board's screen and run `{pair}` again.")
         }
         "pair_closed" => {
-            "the board isn't showing a pairing code (or it expired). On the board open Settings > Computer > Pair a computer, then run `bureau pair` again."
+            format!("the board isn't showing a pairing code (or it expired). On the board open Settings > Computer > Pair a computer, then run `{pair}` again.")
         }
         "pair_locked" => {
-            "too many wrong codes: the board stopped pairing for a minute. Wait, open Pair a computer again for a new code, and retry."
+            "too many wrong codes: the board stopped pairing for a minute. Wait, open Pair a computer again for a new code, and retry.".to_string()
         }
         "bad_version" => {
-            "the board speaks another protocol version; update the board or the companion."
+            "the board speaks another protocol version; update the board or the companion.".to_string()
         }
         "hello_required" => {
-            "the board's firmware is too old to pair. Update it over USB (README, \"Flash the firmware\"), then run `bureau pair` again."
+            format!("the board's firmware is too old to pair. Update it over USB (README, \"Flash the firmware\"), then run `{pair}` again.")
         }
         "pair_storage" => {
-            "the board could not save the pairing (its flash refused). Restart the board and run `bureau pair` again."
+            format!("the board could not save the pairing (its flash refused). Restart the board and run `{pair}` again.")
         }
         "tls_required" => {
-            "the board pairs only over its secure port; run `bureau pair` again so it pairs over https."
+            format!("the board pairs only over its secure port; run `{pair}` again so it pairs over https.")
         }
         _ => return None,
     })
@@ -154,7 +155,7 @@ pub fn read_pair_reply(reply: &Message) -> Result<Token, PairError> {
             .and_then(|c| c.as_str())
             .unwrap_or("");
         return Err(match explain(code) {
-            Some(text) => refused(code, text),
+            Some(text) => refused(code, &text),
             None => refused("board_error", "the board refused the pairing request"),
         });
     }
@@ -175,14 +176,19 @@ pub fn read_pair_reply(reply: &Message) -> Result<Token, PairError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
-    #[error("another process is saving board credentials; run `bureau pair` again")]
+    #[error(
+        "another process is saving board credentials; run `{pair}` again",
+        pair = crate::command::run("pair")
+    )]
     Busy,
     #[error(
-        "paired, but the board credentials couldn't be prepared ({0}). Check the config folder and keychain, then run `bureau pair` again."
+        "paired, but the board credentials couldn't be prepared ({0}). Check the config folder and keychain, then run `{pair}` again.",
+        pair = crate::command::run("pair")
     )]
     Prepare(String),
     #[error(
-        "paired, but the token couldn't be saved to the OS keychain ({0}). Fix the keychain and run `bureau pair` again."
+        "paired, but the token couldn't be saved to the OS keychain ({0}). Fix the keychain and run `{pair}` again.",
+        pair = crate::command::run("pair")
     )]
     Keychain(String),
 }

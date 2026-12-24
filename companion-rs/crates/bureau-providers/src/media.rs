@@ -7,7 +7,7 @@ use bureau_core::actions::{ActionError, MediaCommand, Repeat};
 use bureau_core::art;
 use bureau_core::board_slots;
 use bureau_core::cover::{Cover, CoverSignal};
-use bureau_core::feed::{Feed, Outgoing, Payload, Policy};
+use bureau_core::feed::{Feed, Outgoing, Payload, Policy, Refresher};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
 use bureau_core::text::printable;
@@ -295,6 +295,11 @@ pub struct MediaFeed {
     read_now: Option<SentMedia>,
     /// The last reading was not sent because the board already shows it.
     held_back: bool,
+    /// The lyrics feed's: the board drops its lyrics with the track, so after a `forgot` they
+    /// are said again once `media` has gone.
+    lyrics: Option<Refresher>,
+    /// The board forgot and its `media` has not gone out again yet.
+    forgotten: bool,
 }
 
 /// Whether `payload` says nothing the board doesn't already show, given `sent` at `sent_at`:
@@ -350,7 +355,16 @@ impl MediaFeed {
             shared: MediaSent::default(),
             read_now: None,
             held_back: false,
+            lyrics: None,
+            forgotten: false,
         }
+    }
+
+    /// Has the lyrics feed send again once `media` has followed the board's `forgot`: both feeds
+    /// answer it at the same time, and lyrics that come before their track are dropped.
+    pub fn with_lyrics(mut self, refresh: Refresher) -> Self {
+        self.lyrics = Some(refresh);
+        self
     }
 
     /// Publishes what the board was given to `shared` (the lyrics feed's view of the track).
@@ -394,6 +408,11 @@ impl Feed for MediaFeed {
     fn resend(&mut self) {
         self.sent = None;
     }
+    fn forgot(&mut self) {
+        self.resend();
+        self.forgotten = true;
+        self.cover.forget(); // the board dropped the cover too: it comes again with the reading
+    }
     fn end(&mut self) {
         // No session: the player is not asked, the cover and the player's thread are let go.
         locked(&self.reads.now).pause();
@@ -406,6 +425,7 @@ impl Feed for MediaFeed {
     fn begin(&mut self, welcome: &Welcome) {
         self.frame = None;
         self.sent = None; // a board that just connected has nothing
+        self.forgotten = false;
         self.read_now = None;
         self.shared.set(None);
         self.cover.begin(welcome.art_max);
@@ -493,6 +513,11 @@ impl Feed for MediaFeed {
         if let Some(read) = self.read_now.take() {
             self.shared.set(Some(read));
         }
+        if std::mem::take(&mut self.forgotten)
+            && let Some(lyrics) = &self.lyrics
+        {
+            lyrics.refresh();
+        }
     }
 }
 
@@ -572,6 +597,7 @@ mod tests {
             firmware: None,
             art_max: Some(352),
             screen_on: true,
+            trial: None,
         });
         let payload = f.read().unwrap().unwrap();
         assert_eq!(payload["title"], json!("Song"));
@@ -594,6 +620,7 @@ mod tests {
             firmware: None,
             art_max: Some(352),
             screen_on: false,
+            trial: None,
         };
         let full = |out: Vec<Outgoing>| match &out[..] {
             [Outgoing::Binary(b)] => b.len() == 8 + 352 * 352 * 2,
@@ -641,6 +668,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         let payload = f.read().unwrap().unwrap();
         assert_eq!(Value::Object(payload), json!({"playing": false}));
@@ -718,6 +746,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert!(f.read().unwrap().is_some(), "the first reading");
         // a second later the player says 11: the board counted that itself
@@ -733,6 +762,34 @@ mod tests {
         // a pause
         fake.now.lock().unwrap().playing = false;
         assert_eq!(f.read().unwrap().unwrap()["playing"], json!(false));
+    }
+
+    #[test]
+    fn a_board_that_forgot_gets_the_reading_and_the_cover_again_but_an_action_only_the_reading() {
+        let (mut f, _) = feed(playing("Song"), Some(png()));
+        f.begin(&Welcome {
+            firmware: None,
+            art_max: Some(352),
+            screen_on: true,
+            trial: None,
+        });
+        let covers = |f: &mut MediaFeed| {
+            f.read().unwrap();
+            f.after()
+                .into_iter()
+                .filter(|o| matches!(o, Outgoing::Binary(_)))
+                .count()
+        };
+        assert_eq!(covers(&mut f), 1);
+        assert_eq!(covers(&mut f), 0);
+        f.resend(); // an action's refresh: the reading, not the cover
+        assert_eq!(covers(&mut f), 0);
+        f.forgot();
+        assert!(
+            f.read().unwrap().is_some(),
+            "the reading is sent whatever the board shows"
+        );
+        assert_eq!(f.after().len(), 1, "and the cover");
     }
 
     #[test]
@@ -754,6 +811,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         };
         f.begin(&welcome);
         assert!(f.read().unwrap().is_some());
@@ -891,6 +949,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert_eq!(shared.get(), None, "nothing sent yet");
         assert!(f.read().unwrap().is_some());
@@ -924,6 +983,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert_eq!(shared.get(), None);
         f.end();

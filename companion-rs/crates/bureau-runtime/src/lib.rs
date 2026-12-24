@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use bureau_core::config::Config;
 use bureau_core::link::{BoardLink, LinkError};
-use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
+use bureau_core::lock::{InstanceLock, LOCK_NAME, already_running};
 use bureau_core::telemetry::{Snapshot, Telemetry};
 use bureau_providers::integration::Report as IntegrationReport;
 use tokio::sync::watch;
@@ -32,9 +32,11 @@ pub mod github_http;
 mod http_exchange;
 mod reach_tcp;
 mod reconnect;
+mod redirects;
 mod runner;
 #[cfg(test)]
 mod secrets_audit;
+pub mod standing;
 pub mod uptime_http;
 pub mod web_http;
 
@@ -99,7 +101,7 @@ impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Stopped::Cancelled => f.write_str("stopped"),
-            Stopped::AlreadyRunning => f.write_str(ALREADY_RUNNING),
+            Stopped::AlreadyRunning => f.write_str(&already_running()),
             Stopped::Lock(why) => write!(f, "couldn't take the companion lock: {why}"),
             Stopped::Crashed(why) => write!(f, "the companion stopped unexpectedly: {why}"),
         }
@@ -110,6 +112,9 @@ impl std::fmt::Display for Stopped {
 /// signal (or drop the Tokio runtime it runs on).
 #[derive(Clone)]
 pub struct Running {
+    /// The host this companion reaches the board at (what it started with, not what config.toml
+    /// says now).
+    board_host: Arc<str>,
     status: watch::Receiver<Status>,
     telemetry: Arc<Telemetry>,
     integrations: Integrations,
@@ -122,6 +127,11 @@ impl Running {
     /// What it is doing now.
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
+    }
+
+    /// The board's host as this companion reaches it; empty for a stand-in.
+    pub fn board_host(&self) -> &str {
+        &self.board_host
     }
 
     /// Every change of `status`, as it happens.
@@ -171,9 +181,12 @@ pub fn start(dir: &Path, config: Config, cancel: Cancel) -> Running {
 
 /// `start`, reaching the board through `link` (`--host`/`--port`, or test credentials).
 pub fn start_with(dir: &Path, config: Config, link: BoardLink, cancel: Cancel) -> Running {
-    run_under_lock(dir, cancel, move |dir, report, telemetry, cancel| {
+    let host: Arc<str> = link.host().into();
+    let mut running = run_under_lock(dir, cancel, move |dir, report, telemetry, cancel| {
         runner::run(dir, config, link, report, telemetry, cancel)
-    })
+    });
+    running.board_host = host;
+    running
 }
 
 /// What the loop is given to say what it is doing.
@@ -226,6 +239,7 @@ where
         Ok(None) => {
             report.set(Status::Stopped(Stopped::AlreadyRunning));
             return Running {
+                board_host: Arc::from(""),
                 status: rx,
                 telemetry,
                 integrations,
@@ -234,6 +248,7 @@ where
         Err(e) => {
             report.set(Status::Stopped(Stopped::Lock(e.to_string())));
             return Running {
+                board_host: Arc::from(""),
                 status: rx,
                 telemetry,
                 integrations,
@@ -243,9 +258,9 @@ where
     let work = body(dir, report.clone(), telemetry.clone(), cancel);
     tokio::spawn(async move {
         // Its own task, so a panic in the loop is a reason to report, not a silent end.
-        // A panic's text is logged, not shown: it was never vetted for what it may carry.
-        let why = tokio::spawn(work).await.unwrap_or_else(|e| {
-            tracing::error!("the companion crashed: {e}");
+        // Never the panic's text (`JoinError` prints it): it was not vetted for what it may carry.
+        let why = tokio::spawn(work).await.unwrap_or_else(|_| {
+            tracing::error!("the companion crashed");
             Stopped::Crashed("the companion crashed; see the log".into())
         });
         // Held for as long as the companion runs, and let go before the end is reported: who
@@ -254,6 +269,7 @@ where
         report.set(Status::Stopped(why));
     });
     Running {
+        board_host: Arc::from(""),
         status: rx,
         telemetry,
         integrations,

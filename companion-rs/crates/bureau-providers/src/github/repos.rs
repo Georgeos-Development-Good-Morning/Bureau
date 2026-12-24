@@ -110,7 +110,7 @@ fn epoch(text: Option<&Value>) -> Option<f64> {
 }
 
 /// No count goes past what the board shows (PROTOCOL.md): a huge or hostile number is capped.
-const COUNT_MAX: u64 = 1_000_000_000;
+pub(super) const COUNT_MAX: u64 = 1_000_000_000;
 
 fn cap(n: u64) -> u64 {
     n.min(COUNT_MAX)

@@ -52,7 +52,13 @@ void net_scan(void);
 void net_join(const char *ssid, const char *pass, uint8_t authmode);
 // Saved networks, most recently used first. Never the passwords.
 int net_saved(char ssids[][NET_SSID_LEN], int max);
+// Forgets a saved network. False: the list could not be written (it is forgotten for now and the
+// board tries the write again by itself).
 bool net_forget(const char *ssid);
+// Before a restart (ui_save_all()): writes the saved list if a write is pending. A failure is only
+// logged, as pair_flush()'s is: flash that keeps refusing this list must not also refuse the
+// update that repairs the board. At worst a network is typed, or forgotten, again.
+void net_flush(void);
 // Call once the UI exists (after ui_init): until then nothing is posted to it.
 void net_ui_ready(void);
 // Adds `tls=<port>` to the `_bureau._tcp` mDNS service: the companion then knows, before it

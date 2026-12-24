@@ -77,6 +77,14 @@ impl Controls for AppControls {
         self.companion.live()
     }
 
+    fn standing(&self) -> bureau_core::standing::Standing {
+        self.companion.standing()
+    }
+
+    fn board_host(&self) -> Option<String> {
+        self.companion.board_host()
+    }
+
     fn snapshot(&self) -> bureau_core::telemetry::Snapshot {
         self.companion.snapshot()
     }
@@ -138,7 +146,7 @@ mod tests {
             })
         });
         let controls = Arc::new(AppControls::with_delay(
-            Companion::new(dir, runner, |_| {}),
+            Companion::new(dir, runner, |_, _| {}),
             Autostart::at(&format!(
                 r"Software\BureauTest\ctl-{tag}-{}",
                 std::process::id()

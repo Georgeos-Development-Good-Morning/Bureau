@@ -11,7 +11,6 @@
 lv_obj_t *ui_box(lv_obj_t *parent)
 {
     lv_obj_t *b = lv_obj_create(parent);
-    if (parent == lv_layer_top()) ui_keep_wake_catcher_on_top();
     lv_obj_remove_style_all(b);
     // Decoration never takes a tap: only what asks for LV_OBJ_FLAG_CLICKABLE does.
     lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_CLICKABLE);
@@ -631,6 +630,7 @@ void ui_toast(const char *text, uint32_t dot_color)
 {
     if (s_toast) lv_obj_delete(s_toast);
     s_toast = ui_pill(lv_layer_top(), dot_color, text);
+    ui_layer_adopt(s_toast, UI_LAYER_TOAST);
     lv_obj_set_style_bg_color(s_toast, UI_HEX(TK.dark ? TK.surface2 : TK.text), 0);
     ui_text_color(lv_obj_get_child(s_toast, 1), TK.dark ? TK.text : TK.bg);
     lv_obj_set_style_text_font(lv_obj_get_child(s_toast, 1), FT.label, 0);
@@ -660,11 +660,11 @@ static void dialog_deleted(lv_event_t *e)
 
 static lv_obj_t *dialog_new_root(void *ctx)
 {
-    lv_obj_t *root = ui_box(lv_layer_top());
+    lv_obj_t *root = ui_layer_box(UI_LAYER_DIALOG);
     lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
     lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
-    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE | DIALOG_FLAG);  // nothing underneath can be pressed
+    lv_obj_add_flag(root, DIALOG_FLAG);  // (a layer: it takes every touch)
     lv_obj_set_user_data(root, ctx);
     lv_obj_add_event_cb(root, dialog_deleted, LV_EVENT_DELETE, NULL);
     return root;
@@ -676,6 +676,7 @@ static void dialog_close(lv_obj_t *root)
     lv_free(lv_obj_get_user_data(root));
     lv_obj_set_user_data(root, NULL);
     lv_obj_remove_flag(root, DIALOG_FLAG);  // already going: a rebuild must not delete it twice
+    lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);  // and no longer counts as open
     lv_obj_delete_async(root);
 }
 
@@ -822,11 +823,16 @@ void ui_sheet_close(lv_obj_t *root)
 
 bool ui_overlay_open(void)
 {
+    return ui_layer_is_open(UI_LAYER_DIALOG);
+}
+
+void ui_dialogs_close(void)
+{
     lv_obj_t *top = lv_layer_top();
-    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) {
-        if (lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), DIALOG_FLAG)) return true;
+    for (int i = (int)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
+        lv_obj_t *c = lv_obj_get_child(top, i);
+        if (lv_obj_has_flag(c, DIALOG_FLAG)) lv_obj_delete(c);
     }
-    return false;
 }
 
 void ui_overlays_clear(void)
@@ -834,11 +840,53 @@ void ui_overlays_clear(void)
     if (s_toast) lv_obj_delete(s_toast);
     s_toast = NULL;
     // Open dialogs belong to the screen being rebuilt (old theme colours, callers' state).
-    lv_obj_t *top = lv_layer_top();
-    for (int i = (int)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
-        lv_obj_t *c = lv_obj_get_child(top, i);
-        if (lv_obj_has_flag(c, DIALOG_FLAG)) lv_obj_delete(c);
+    ui_dialogs_close();
+}
+
+typedef struct {
+    ui_press_t *press;
+    uint32_t grace_ms;
+} guard_t;
+
+bool ui_release_inside(lv_obj_t *obj)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return true;
+    lv_point_t pt;
+    lv_area_t a;
+    lv_indev_get_point(in, &pt);
+    lv_obj_get_coords(obj, &a);
+    return pt.x >= a.x1 && pt.x <= a.x2 && pt.y >= a.y1 && pt.y <= a.y2;
+}
+
+static void guard_cb(lv_event_t *e)
+{
+    guard_t *g = lv_event_get_user_data(e);
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_PRESSED: ui_press_down(g->press, lv_tick_get(), g->grace_ms, ui_screen_asleep()); break;
+    case LV_EVENT_RELEASED:
+        if (ui_release_inside(lv_event_get_target(e))) ui_press_up(g->press);
+        else ui_press_cancel(g->press);
+        break;
+    case LV_EVENT_PRESS_LOST:
+    case LV_EVENT_SCROLL_BEGIN:
+    case LV_EVENT_DEFOCUSED: ui_press_cancel(g->press); break;
+    case LV_EVENT_DELETE:
+        ui_press_cancel(g->press);
+        lv_free(g);
+        break;
+    default: break;
     }
+}
+
+void ui_press_guard(lv_obj_t *btn, ui_press_t *press, uint32_t grace_ms)
+{
+    guard_t *g = lv_malloc(sizeof(*g));
+    if (!g) return;
+    g->press = press;
+    g->grace_ms = grace_ms;
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_PRESS_LOCK);  // else a click still comes after sliding off
+    lv_obj_add_event_cb(btn, guard_cb, LV_EVENT_ALL, g);
 }
 
 // ---- motion ---------------------------------------------------------------------------------

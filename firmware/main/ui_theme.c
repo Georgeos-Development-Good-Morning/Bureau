@@ -1,5 +1,6 @@
 // The three themes and the type scale. See ui_theme.h.
 #include "ui_theme.h"
+#include "ui_computer_view.h"
 
 extern const uint8_t inter_med_start[] asm("_binary_Inter_Medium_ttf_start");
 extern const uint8_t inter_med_end[] asm("_binary_Inter_Medium_ttf_end");
@@ -183,9 +184,9 @@ uint32_t ui_ink_on(uint32_t fill)
     return ui_luma(fill) > 150 ? 0x17162A : 0xFFFFFF;
 }
 
-uint32_t ui_load_color(float pct, uint32_t normal)
+uint32_t ui_tone_color(int tone, uint32_t normal)
 {
-    return pct >= UI_LOAD_HOT ? TK.hot : pct >= UI_LOAD_WARN ? TK.warn : normal;
+    return tone >= UI_CV_HOTTONE ? TK.hot : tone >= UI_CV_WARM ? TK.warn : normal;
 }
 
 uint32_t ui_readable_accent(uint32_t c)

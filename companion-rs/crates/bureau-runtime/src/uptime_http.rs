@@ -8,7 +8,7 @@
 //! of ours sent** (no token, no key: only a user agent), and nothing read beyond the page's first
 //! byte.
 //!
-//! Redirects are followed by hand, and each hop is judged by the addresses its host resolves to,
+//! Redirects are followed by hand, by the rule both doors share (`redirects.rs`), and each hop is judged by the addresses its host resolves to,
 //! not by how the address is written (`localhost`, `x.local`, a name with a record for 127.0.0.1
 //! are as internal as `127.0.0.1`): from a site that is public, a hop whose host resolves to any
 //! internal address (`internal_ip`) is refused; a site that itself resolves only to internal
@@ -31,9 +31,9 @@ use tokio::task::JoinSet;
 use url::{Host, Url};
 
 use crate::http_exchange::build_pinned_client;
+use crate::redirects::{MAX_REDIRECTS, Refused, Trail, moved};
 
 const USER_AGENT: &str = "bureau-uptime";
-const MAX_REDIRECTS: usize = 5;
 
 /// What a name lookup answers: the addresses, in the order given.
 pub(crate) type Lookup<'a> = Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send + 'a>>;
@@ -218,7 +218,7 @@ async fn fetch_hop(url: &Url, addrs: &[IpAddr]) -> Result<Hop, reqwest::Error> {
         .send()
         .await?;
     let status = reply.status().as_u16();
-    if matches!(status, 301 | 302 | 303 | 307 | 308) && reply.headers().contains_key("location") {
+    if moved(status) && reply.headers().contains_key("location") {
         let next = reply
             .headers()
             .get("location")
@@ -237,26 +237,30 @@ async fn attempt(door: &Door, url: &str) -> State {
         tracing::debug!("{} is not an http(s) address", redact_url(url));
         return classify(Failure::Other);
     };
-    let mut configured_internal = false;
-    for hop in 0..=MAX_REDIRECTS {
-        let addrs = match addresses(door, &current).await {
+    let mut trail = Trail::new(door.internal);
+    for _ in 0..=MAX_REDIRECTS {
+        let host = current.host_str().unwrap_or_default().to_owned();
+        let addrs = match trail.kept(&host) {
+            Some(kept) => Ok(kept),
+            None => match addresses(door, &current).await {
+                Ok(found) => trail.admit(&host, found),
+                Err(_) => Err(Refused::Unresolved),
+            },
+        };
+        let addrs = match addrs {
             Ok(a) if !a.is_empty() => a,
-            _ => {
+            Ok(_) | Err(Refused::Unresolved) => {
                 tracing::debug!("{} didn't resolve", redact_url(url));
                 return classify(Failure::Dns);
             }
+            Err(Refused::Inside) => {
+                tracing::debug!(
+                    "{} redirected from a public site to this computer's network",
+                    redact_url(url)
+                );
+                return classify(Failure::BadReply);
+            }
         };
-        if hop == 0 {
-            // The site the person configured: a home site (`router.lan`) may redirect inside the
-            // home network, a public one (any public address among its own) may not.
-            configured_internal = addrs.iter().all(|ip| (door.internal)(*ip));
-        } else if !configured_internal && addrs.iter().any(|ip| (door.internal)(*ip)) {
-            tracing::debug!(
-                "{} redirected from a public site to this computer's network",
-                redact_url(url)
-            );
-            return classify(Failure::BadReply);
-        }
         match fetch_hop(&current, &addrs).await {
             Ok(Hop::Answer(status)) => {
                 let state = state_for_status(status);

@@ -41,7 +41,7 @@ static void reset(void)
     s_stored_unlocked = 0;
     s_now = 1000;
     ui_taps_clear();
-    g_ui.media.volume = g_ui.media.reported_vol = -1;  // as ui_init leaves it
+    g_ui.media.volume = g_ui.media.vol.shown = g_ui.media.vol.reported = -1;  // as ui_init leaves it
 }
 
 // A message as the web server gets it: {"type":..., "data":{...}}.
@@ -249,6 +249,36 @@ static void test_stats_every_two_seconds_still_fill_a_minute(void)
     for (int i = 1; i < N; i++) CHECK(g_ui.net_hist[0][UI_CHART_POINTS - N + i] == WANT[i]);
 }
 
+// The computer was gone long enough to be forgotten: the seconds without it are a hole in the charts,
+// never the samples from before it joined to the new ones. Another computer starts with empty ones.
+static void test_stats_after_an_absence(void)
+{
+    reset();
+    ui_model_forget_stats();
+    ui_stats_t s = {.cpu_load = 10, .ram_pct = -1, .gpu_load = -1, .net_down_kbps = 10, .net_up_kbps = -1};
+    ui_set_stats(&s);
+    ui_model_forget_pc();
+    s_now += 8000;
+    s.cpu_load = s.net_down_kbps = 20;
+    ui_set_stats(&s);
+    const uint8_t *cpu = g_ui.hist[0] + UI_CHART_POINTS;
+    const float *down = g_ui.net_hist[0] + UI_CHART_POINTS;
+    CHECK(cpu[-1] == 20 && cpu[-9] == 10 && down[-1] == 20 && down[-9] == 10);
+    for (int i = 2; i <= 8; i++) CHECK(cpu[-i] == 255 && down[-i] == -1);
+
+    ui_model_forget_pc();
+    s_now += 3600 * 1000;
+    ui_set_stats(&s);
+    CHECK(cpu[-1] == 20);
+    for (int i = 2; i <= UI_CHART_POINTS; i++) CHECK(cpu[-i] == 255 && down[-i] == -1);
+
+    ui_model_forget_stats();
+    CHECK(!g_ui.have_stats && !g_ui.stats_ever && cpu[-1] == 255 && down[-1] == -1);
+    s_now += 3600 * 1000;
+    ui_set_stats(&s);
+    CHECK(cpu[-1] == 20 && cpu[-2] == 255);
+}
+
 // "Up next": the fewest days left; unknown days (< 0) only when nothing else is known.
 static void test_countdown_next(void)
 {
@@ -268,17 +298,17 @@ static void test_seek_pending(void)
     media_at(10, 40);
     int want = 120;
     CHECK(ui_model_seek(&want) && want == 120);
-    CHECK(g_ui.media.pos_s == 120 && g_ui.media.seek_pending);
+    CHECK(g_ui.media.pos_s == 120 && g_ui.media.seek.pending);
 
     // A message already on its way still has the old position: keep showing what was asked.
     s_now += 500;
     media_at(11, 40);
-    CHECK(g_ui.media.pos_s == 120 && g_ui.media.seek_pending && g_ui.media.reported_pos == 11);
+    CHECK(g_ui.media.pos_s == 120 && g_ui.media.seek.pending && g_ui.media.reported_pos == 11);
 
     // The player reports a position near it: the computer's word again.
     s_now += 500;
     media_at(122, 40);
-    CHECK(g_ui.media.pos_s == 122 && !g_ui.media.seek_pending);
+    CHECK(g_ui.media.pos_s == 122 && !g_ui.media.seek.pending);
 
     // Clamped to the track; refused when the player can't seek.
     want = 9999;
@@ -286,7 +316,7 @@ static void test_seek_pending(void)
     want = -5;
     CHECK(ui_model_seek(&want) && want == 0);
     CHECK(send("media", "{\"playing\":true,\"title\":\"Song\",\"position_s\":5,\"duration_s\":200}"));
-    CHECK(!g_ui.media.can_seek && !g_ui.media.seek_pending);
+    CHECK(!g_ui.media.can_seek && !g_ui.media.seek.pending);
     int shown = g_ui.media.pos_s;
     want = 50;
     CHECK(!ui_model_seek(&want) && want == 50 && g_ui.media.pos_s == shown);
@@ -300,17 +330,17 @@ static void test_seek_never_confirmed(void)
     CHECK(ui_model_seek(&want));
     // Nothing new from a player that ignored it: within the wait nothing changes...
     s_now += UI_SEEK_PENDING_MS;
-    CHECK(!ui_model_tick(false) && g_ui.media.seek_pending && g_ui.media.pos_s == 120);
+    CHECK(!ui_model_tick(false) && g_ui.media.seek.pending && g_ui.media.pos_s == 120);
     // ...then back to what it last reported, moved on by the time since (it is playing).
     s_now += 1;
     CHECK(ui_model_tick(false));
-    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 10 + (UI_SEEK_PENDING_MS + 1) / 1000);
+    CHECK(!g_ui.media.seek.pending && g_ui.media.pos_s == 10 + (UI_SEEK_PENDING_MS + 1) / 1000);
 
     // A late `media` after the wait also ends it, whatever position it carries.
     CHECK(ui_model_seek(&want));
     s_now += UI_SEEK_PENDING_MS + 1;
     media_at(30, 40);
-    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 30);
+    CHECK(!g_ui.media.seek.pending && g_ui.media.pos_s == 30);
 }
 
 static void test_seek_ends_with_the_track_or_a_refusal(void)
@@ -320,7 +350,7 @@ static void test_seek_ends_with_the_track_or_a_refusal(void)
     int want = 120;
     CHECK(ui_model_seek(&want));
     CHECK(send("media", "{\"playing\":true,\"title\":\"Next song\",\"position_s\":0,\"duration_s\":180,\"can_seek\":true}"));
-    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 0);
+    CHECK(!g_ui.media.seek.pending && g_ui.media.pos_s == 0);
 
     // The player said no: stop pretending, and show what it last reported again (a paused
     // player sends no `media` message after a refusal). Only the request it refused.
@@ -330,10 +360,10 @@ static void test_seek_ends_with_the_track_or_a_refusal(void)
     CHECK(ui_model_volume(&vol));
     s_now += 2000;
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":false,\"error\":\"no player\"}"));
-    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 12);  // 10, and the 2 s it kept playing
-    CHECK(g_ui.media.vol_pending && g_ui.media.volume == 70);
+    CHECK(!g_ui.media.seek.pending && g_ui.media.pos_s == 12);  // 10, and the 2 s it kept playing
+    CHECK(g_ui.media.vol.pending && g_ui.media.volume == 70);
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"volume:70\",\"ok\":false}"));
-    CHECK(!g_ui.media.vol_pending && g_ui.media.volume == 40);
+    CHECK(!g_ui.media.vol.pending && g_ui.media.volume == 40);
     // A refusal that comes after the player's own word changes nothing.
     media_at(50, 55);
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":false}"));
@@ -342,7 +372,28 @@ static void test_seek_ends_with_the_track_or_a_refusal(void)
     // A success leaves a pending request to the next `media` message.
     CHECK(ui_model_seek(&want));
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":true}"));
-    CHECK(g_ui.media.seek_pending && g_ui.media.pos_s == 120);
+    CHECK(g_ui.media.seek.pending && g_ui.media.pos_s == 120);
+}
+
+// Two asks in a row: the answer to the older one (a refusal that came late) must not drop the newer.
+static void test_an_older_refusal_keeps_the_newer_ask(void)
+{
+    reset();
+    media_at(10, 40);
+    int a = 60, b = 90;
+    CHECK(ui_model_volume(&a));
+    CHECK(ui_model_volume(&b));
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"volume:60\",\"ok\":false}"));
+    CHECK(g_ui.media.vol.pending && g_ui.media.volume == 90);  // the newer one is still waiting
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"volume:90\",\"ok\":false}"));
+    CHECK(!g_ui.media.vol.pending && g_ui.media.volume == 40);
+    int s1 = 100, s2 = 150;
+    CHECK(ui_model_seek(&s1));
+    CHECK(ui_model_seek(&s2));
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:100\",\"ok\":false}"));
+    CHECK(g_ui.media.seek.pending && g_ui.media.pos_s == 150);
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:150\",\"ok\":false}"));
+    CHECK(!g_ui.media.seek.pending && g_ui.media.pos_s == 10);
 }
 
 static void media_modes(const char *modes)
@@ -402,8 +453,8 @@ static void test_pending_ends_when_the_player_can_no_longer_do_it(void)
     CHECK(ui_model_seek(&want) && ui_model_volume(&vol));
     s_now += 500;
     CHECK(send("media", "{\"playing\":true,\"title\":\"Song\",\"artist\":\"Band\",\"position_s\":11,\"duration_s\":200}"));
-    CHECK(!g_ui.media.can_seek && !g_ui.media.seek_pending && g_ui.media.pos_s == 11);
-    CHECK(!g_ui.media.can_volume && !g_ui.media.vol_pending && g_ui.media.volume == -1);
+    CHECK(!g_ui.media.can_seek && !g_ui.media.seek.pending && g_ui.media.pos_s == 11);
+    CHECK(!g_ui.media.can_volume && !g_ui.media.vol.pending && g_ui.media.volume == -1);
     // Nothing left for the timer to drop later.
     s_now += UI_SEEK_PENDING_MS + 1;
     CHECK(!ui_model_tick(false) && g_ui.media.pos_s == 11);
@@ -417,19 +468,19 @@ static void test_volume_pending(void)
     CHECK(ui_model_volume(&want) && want == 100);
     want = 70;
     CHECK(ui_model_volume(&want));
-    CHECK(g_ui.media.volume == 70 && g_ui.media.vol_pending && g_ui.media.vol_target == 70);
+    CHECK(g_ui.media.volume == 70 && g_ui.media.vol.pending && g_ui.media.vol.asked == 70);
     // The old volume is still on its way: keep showing 70.
     media_at(11, 40);
-    CHECK(g_ui.media.volume == 70 && g_ui.media.vol_pending && g_ui.media.reported_vol == 40);
+    CHECK(g_ui.media.volume == 70 && g_ui.media.vol.pending && g_ui.media.vol.reported == 40);
     // Within one step of what was asked: agreed.
     media_at(12, 69);
-    CHECK(g_ui.media.volume == 69 && !g_ui.media.vol_pending);
+    CHECK(g_ui.media.volume == 69 && !g_ui.media.vol.pending);
 
     // Never confirmed: back to what the computer last said.
     want = 20;
     CHECK(ui_model_volume(&want));
     s_now += UI_VOL_PENDING_MS + 1;
-    CHECK(ui_model_tick(false) && g_ui.media.volume == 69 && !g_ui.media.vol_pending);
+    CHECK(ui_model_tick(false) && g_ui.media.volume == 69 && !g_ui.media.vol.pending);
 
     // A computer that can't set the volume: refused, and unknown is -1, never 0.
     CHECK(send("media", "{\"playing\":true,\"title\":\"Song\",\"position_s\":5,\"duration_s\":200}"));
@@ -580,6 +631,61 @@ static void test_taps(void)
     CHECK(ui_taps_tap(0, TAP_TOGGLE, 0, 0) != NULL);
     ui_model_forget_pc();
     CHECK(!ui_taps_busy());
+}
+
+// An entry belongs to its light by id: a reordered or shortened list keeps it, and a press holds the
+// light it began on.
+static void test_taps_follow_the_light(void)
+{
+    reset();
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(1, TAP_TOGGLE, 1, 0) != NULL);  // the strip
+    // The same lights the other way round, nothing else changed: still the strip's, at its new place.
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"name\":\"Strip\",\"on\":false},"
+               "{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}");
+    CHECK(ui_taps_pending(0) && !ui_taps_pending(1) && ui_taps_pending_mask() == 1 && ui_tap(0)->state == TAP_PENDING);
+    CHECK(ui_taps_want(0) == 1 && ui_tap(1)->state == TAP_NONE);
+    // A second toggle is still a double tap, wherever the light is.
+    CHECK(ui_taps_tap(0, TAP_TOGGLE, 1, 0) == NULL);
+    // The light answers: settled at its new place, the other one untouched.
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"name\":\"Strip\",\"on\":true},"
+               "{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}");
+    CHECK(ui_taps_pending_mask() == 0 && !ui_taps_busy());
+
+    // A light in front pushes it down; a refusal and the timeout find it there.
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(0, TAP_RGB, -1, 0x00FF00) != NULL);  // the desk
+    lights_msg("{\"lights\":[{\"id\":\"new\",\"on\":true},{\"id\":\"strip\",\"on\":false},"
+               "{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}");
+    CHECK(ui_tap(2)->state == TAP_PENDING && ui_tap(0)->state == TAP_NONE);
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.id, sizeof(res.id), "desk:rgb:00FF00");
+    snprintf(res.error, sizeof(res.error), "refused");
+    CHECK(ui_taps_refuse(&res) == 4 && ui_tap(2)->state == TAP_FAILED && ui_tap(2)->refused);
+    s_now += TAP_FAILED_MS;
+    CHECK(ui_taps_tick() == 4 && !ui_taps_busy());
+
+    // Dropped only when its light is gone.
+    CHECK(ui_taps_tap(2, TAP_TOGGLE, 0, 0) != NULL);
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"on\":false}]}");
+    CHECK(ui_taps_pending_mask() == 0 && !ui_taps_busy());
+
+    // A finger goes down on light 1 (the strip), the list is reordered, the finger lifts: it is still the strip.
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_held(0) == 0);  // nothing held: the place the caller knew
+    ui_taps_hold(1);
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"on\":false},{\"id\":\"desk\",\"on\":true}]}");
+    CHECK(ui_taps_held(1) == 0);
+    // ...or shortened so that it is gone: nobody takes its place.
+    ui_taps_hold(0);
+    lights_msg("{\"lights\":[{\"id\":\"desk\",\"on\":true}]}");
+    CHECK(ui_taps_held(0) == -1);
+    ui_taps_hold(7);  // no such place: nothing held
+    CHECK(ui_taps_held(0) == 0);
+    ui_model_forget_pc();
+    CHECK(ui_taps_held(3) == 3);
 }
 
 // A group card: a tap names on or off, and is pending until the group agrees.
@@ -831,7 +937,7 @@ static void test_forget_pc(void)
     CHECK(!g_ui.media.has_track && !g_ui.media.playing && g_ui.media.title[0] == 0 && g_ui.media.artist[0] == 0);
     CHECK(g_ui.media.pos_s == 0 && g_ui.media.dur_s == 0 && !g_ui.media.has_accent);
     CHECK(!g_ui.media.can_seek && !g_ui.media.can_volume && g_ui.media.volume == -1);
-    CHECK(!g_ui.media.seek_pending && !g_ui.media.vol_pending);
+    CHECK(!g_ui.media.seek.pending && !g_ui.media.vol.pending);
     CHECK(!g_ui.lyrics.active && !g_ui.lyrics.line[0] && !g_ui.lyrics.next[0]);
     CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0 && g_ui.transit_tick == 0);
     CHECK(g_ui.github.user[0] == 0 && g_ui.github.total == 0);
@@ -878,17 +984,20 @@ int main(void)
     test_unknown_and_rejected_messages_change_nothing();
     test_lists_are_capped();
     test_stats_history();
+    test_stats_after_an_absence();
     test_stats_every_two_seconds_still_fill_a_minute();
     test_disk_pct();
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();
+    test_an_older_refusal_keeps_the_newer_ask();
     test_shuffle_and_repeat();
     test_pending_ends_when_the_player_can_no_longer_do_it();
     test_volume_pending();
     test_tick_advances_a_playing_track();
     test_lyrics_follow_the_track();
     test_taps();
+    test_taps_follow_the_light();
     test_countdown_next();
     test_tap_bad_scene();
     test_group_taps();

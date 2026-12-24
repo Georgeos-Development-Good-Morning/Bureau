@@ -21,6 +21,7 @@
 #include <time.h>
 
 #include "ui_internal.h"
+#include "ui_weather_view.h"
 
 #define HERO_W   292
 #define HERO_ICON 64
@@ -73,44 +74,23 @@ static void set_text(lv_obj_t *l, const char *s)
     if (strcmp(lv_label_get_text(l), s) != 0) lv_label_set_text(l, s);
 }
 
-static bool known(float celsius) { return celsius > UI_WX_NONE / 2; }
 
-// The local time now, or -1 while the clock is not set.
-static bool local_now(struct tm *tm)
-{
-    time_t t = time(NULL);
-    localtime_r(&t, tm);
-    return tm->tm_year >= 120;
-}
-
-// Minutes after midnight now; without a clock, when the reading was taken (-1: unknown).
+// Minutes after midnight now; without a clock, when the reading was taken (-1: unknown). The page
+// redraws when it changes: the labels, "Now" and the next sun event follow the clock.
 static int now_minutes(void)
 {
-    struct tm tm;
-    return local_now(&tm) ? tm.tm_hour * 60 + tm.tm_min : g_ui.weather.updated;
-}
-
-// "07:10" (24-hour clock) or "7:10" with "AM" / "PM" in `ampm`, as Settings asks.
-static void clock_of(int minutes, char *buf, int n, const char **ampm)
-{
-    int h = minutes / 60, m = minutes % 60;
-    if (g_ui.set.on[SET_CLOCK_24H]) {
-        snprintf(buf, n, "%02d:%02d", h, m);
-        *ampm = NULL;
-    } else {
-        snprintf(buf, n, "%d:%02d", h % 12 ? h % 12 : 12, m);
-        *ampm = h < 12 ? "AM" : "PM";
-    }
+    ui_wx_clock_t c = ui_wx_clock_now();
+    return c.set ? c.minutes : g_ui.weather.updated;
 }
 
 static void degrees(char *buf, int n, float celsius) { snprintf(buf, n, "%d°", ui_degrees(celsius)); }
 
 // ---- now ------------------------------------------------------------------------------------
-static void hero_refresh(void)
+static void hero_refresh(const ui_wx_view_t *wv)
 {
     const ui_weather_t *w = &g_ui.weather;
-    bool known = w->code >= 0;  // the forecast may leave the conditions out
-    int kind = known ? ui_wx_kind(w->code) : -1;
+    bool known = wv->cond_known;  // the forecast may leave the conditions out
+    int kind = known ? wv->kind : -1;
     int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
     if (s_hero_drawn != key) {
         s_hero_drawn = key;
@@ -118,125 +98,36 @@ static void hero_refresh(void)
         else lv_obj_clean(s_hero_icon);
     }
     char buf[64];
-    degrees(buf, sizeof(buf), w->temp);
-    set_text(s_temp, buf);
-    set_text(s_cond, ui_wx_text(kind));
-    char high[16], low[16];
-    ui_wx_temperature(high, sizeof(high), w->high);
-    ui_wx_temperature(low, sizeof(low), w->low);
-    snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
+    set_text(s_temp, wv->temp);
+    set_text(s_cond, wv->cond);
+    snprintf(buf, sizeof(buf), "High %s   Low %s", wv->high, wv->low);
     set_text(s_range, buf);
-    ui_text_color(s_range, w->high > UI_WX_NONE / 2 || w->low > UI_WX_NONE / 2 ? TK.text2 : TK.text3);
+    ui_text_color(s_range, wv->range_known ? TK.text2 : TK.text3);
 
     ui_show(s_updated, w->updated >= 0);
     if (w->updated >= 0) {
         char t[16];
         const char *ampm;
-        clock_of(w->updated, t, sizeof(t), &ampm);
+        ui_wx_time_text(w->updated, wv->h24, t, sizeof(t), &ampm);
         snprintf(buf, sizeof(buf), "Updated %s%s%s", t, ampm ? " " : "", ampm ? ampm : "");
         set_text(s_updated, buf);
     }
 }
 
 // ---- details --------------------------------------------------------------------------------
-// The next sunrise or sunset: before sunrise, today's sunrise; then today's sunset; after it,
-// tomorrow's sunrise.
-static void sun_refresh(void)
+static void details_refresh(const ui_wx_view_t *wv)
 {
-    const ui_weather_t *w = &g_ui.weather;
-    int now = now_minutes();
-    int at = w->sunset;
-    const char *cap = "SUNSET";
-    if (now >= 0 && w->sunrise >= 0 && now < w->sunrise) {
-        at = w->sunrise;
-        cap = "SUNRISE";
-    } else if (now >= 0 && w->sunset >= 0 && now >= w->sunset) {
-        at = w->sunrise_next;
-        cap = "SUNRISE";
+    for (int i = 0; i < D_COUNT; i++) {
+        const ui_wx_detail_t *d = &wv->d[i];
+        set_text(s_cap[i], d->caption);
+        ui_metric_set(&s_val[i], d->value[0] ? d->value : NULL, d->value[0] && d->unit[0] ? d->unit : NULL);
     }
-    set_text(s_cap[D_SUN], cap);
-    if (at < 0) {
-        ui_metric_set(&s_val[D_SUN], NULL, NULL);
-        return;
-    }
-    char buf[16];
-    const char *ampm;
-    clock_of(at, buf, sizeof(buf), &ampm);
-    ui_metric_set(&s_val[D_SUN], buf, ampm);
-}
-
-static const char *uv_level(int uv)
-{
-    return uv <= 2 ? "Low" : uv <= 5 ? "Moderate" : uv <= 7 ? "High" : uv <= 10 ? "Very high" : "Extreme";
-}
-
-static void details_refresh(void)
-{
-    const ui_weather_t *w = &g_ui.weather;
-    const bool imperial = g_ui.set.on[SET_FAHRENHEIT];
-    char v[16], u[40];
-
-    if (known(w->feels)) {
-        degrees(v, sizeof(v), w->feels);
-        ui_metric_set(&s_val[D_FEELS], v, NULL);
-    } else {
-        ui_metric_set(&s_val[D_FEELS], NULL, NULL);
-    }
-
-    if (w->humidity >= 0) {
-        snprintf(v, sizeof(v), "%d", w->humidity);
-        ui_metric_set(&s_val[D_HUMIDITY], v, "%");
-    } else {
-        ui_metric_set(&s_val[D_HUMIDITY], NULL, NULL);
-    }
-
-    if (w->wind_kmh >= 0) {
-        static const char *const DIR[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-        float speed = imperial ? w->wind_kmh * 0.621371f : w->wind_kmh;
-        const char *unit = imperial ? "mph" : "km/h";
-        snprintf(v, sizeof(v), "%d", (int)(speed + 0.5f));
-        // Where it comes from; a calm air has no direction worth naming.
-        if (w->wind_dir >= 0 && w->wind_kmh >= 1) snprintf(u, sizeof(u), "%s %s", unit, DIR[((w->wind_dir + 22) / 45) % 8]);
-        else snprintf(u, sizeof(u), "%s", unit);
-        ui_metric_set(&s_val[D_WIND], v, u);
-    } else {
-        ui_metric_set(&s_val[D_WIND], NULL, NULL);
-    }
-
-    // Rain: the day's highest chance, with how much is expected when there is any.
-    char amount[16] = "";
-    if (w->rain_mm >= 0.05f) {
-        if (imperial) snprintf(amount, sizeof(amount), "%.2f in", w->rain_mm / 25.4f);
-        else snprintf(amount, sizeof(amount), "%.1f mm", w->rain_mm);
-    }
-    if (w->rain_pct >= 0) {
-        snprintf(v, sizeof(v), "%d", w->rain_pct);
-        if (*amount) snprintf(u, sizeof(u), "%% · %s", amount);
-        else snprintf(u, sizeof(u), "%%");
-        ui_metric_set(&s_val[D_RAIN], v, u);
-    } else if (w->rain_mm >= 0) {
-        snprintf(v, sizeof(v), imperial ? "%.2f" : "%.1f", imperial ? w->rain_mm / 25.4f : w->rain_mm);
-        ui_metric_set(&s_val[D_RAIN], v, imperial ? "in" : "mm");
-    } else {
-        ui_metric_set(&s_val[D_RAIN], NULL, NULL);
-    }
-
-    if (w->uv >= 0) {
-        int uv = (int)(w->uv + 0.5f);
-        snprintf(v, sizeof(v), "%d", uv);
-        ui_metric_color(&s_val[D_UV], uv >= 8 ? TK.hot : uv >= 6 ? TK.warn : TK.text);
-        ui_metric_set(&s_val[D_UV], v, uv_level(uv));
-    } else {
-        ui_metric_set(&s_val[D_UV], NULL, NULL);
-    }
-
-    sun_refresh();
+    const int tone = wv->d[UI_WXD_UV].tone;
+    ui_metric_color(&s_val[D_UV], tone == UI_WX_TONE_HOT ? TK.hot : tone == UI_WX_TONE_WARN ? TK.warn : TK.text);
 
     // Nothing known at all: the card leaves and Now takes the row.
-    bool any = known(w->feels) || w->humidity >= 0 || w->wind_kmh >= 0 || w->rain_pct >= 0 || w->rain_mm >= 0 ||
-               w->uv >= 0 || w->sunrise >= 0 || w->sunset >= 0 || w->sunrise_next >= 0;
-    ui_show(s_details, any);
-    lv_obj_set_flex_grow(s_hero, any ? 0 : 1);
+    ui_show(s_details, wv->any_detail);
+    lv_obj_set_flex_grow(s_hero, wv->any_detail ? 0 : 1);
 }
 
 // ---- forecast -------------------------------------------------------------------------------
@@ -264,16 +155,14 @@ static void place_column(lv_obj_t *col, int i, int n)
     lv_obj_set_width(col, FC_W / n);
 }
 
-static void hours_refresh(void)
+static void hours_refresh(const ui_wx_view_t *wv)
 {
     const ui_weather_t *w = &g_ui.weather;
-    const int n = w->n_hours;
-    struct tm tm;
-    const int now_h = local_now(&tm) ? tm.tm_hour : -1;
+    const int n = wv->hour_n;  // the entries from "Now" on: the earlier ones are over
     const int lh = lv_font_get_line_height(FT.heading);
     float lo = 0, hi = 0;
     for (int i = 0; i < n; i++) {
-        float t = w->hours[i].temp;
+        float t = w->hours[wv->hour_first + i].temp;
         if (i == 0 || t < lo) lo = t;
         if (i == 0 || t > hi) hi = t;
     }
@@ -281,14 +170,11 @@ static void hours_refresh(void)
         hour_t *c = &s_hour[i];
         ui_show(c->col, i < n);
         if (i >= n) continue;
-        const ui_weather_hour_t *h = &w->hours[i];
+        const ui_weather_hour_t *h = &w->hours[wv->hour_first + i];
         place_column(c->col, i, n);
-        // "Now" for this hour (the first entry while the clock is not set).
-        bool now = now_h >= 0 ? h->hour == now_h : i == 0;
+        const bool now = wv->hour_first + i == wv->hour_now;
         char buf[16];
-        if (now) snprintf(buf, sizeof(buf), "Now");
-        else if (g_ui.set.on[SET_CLOCK_24H]) snprintf(buf, sizeof(buf), "%02d:00", h->hour);
-        else snprintf(buf, sizeof(buf), "%d %s", h->hour % 12 ? h->hour % 12 : 12, h->hour < 12 ? "AM" : "PM");
+        ui_wx_hour_label(wv, w, wv->hour_first + i, buf, sizeof(buf));
         set_text(c->label, buf);
         ui_text_color(c->label, now ? TK.text : TK.text2);
         draw_icon(c->icon, &c->drawn, h->code, h->is_day);
@@ -324,29 +210,27 @@ static void hours_refresh(void)
     if (n > 1) lv_line_set_points(s_line, s_pts, (uint32_t)n);
 }
 
-static void days_refresh(void)
+static void days_refresh(const ui_wx_view_t *wv)
 {
     const ui_weather_t *w = &g_ui.weather;
-    const int n = w->n_days;
-    struct tm tm;
-    const int today = local_now(&tm) ? tm.tm_wday : -1;
+    const int n = wv->day_n;  // from today on
     const int lh = lv_font_get_line_height(FT.heading);
     // The week's scale: its coldest night to its warmest afternoon.
     float lo = 0, hi = 0;
     for (int i = 0; i < n; i++) {
-        if (i == 0 || w->days[i].low < lo) lo = w->days[i].low;
-        if (i == 0 || w->days[i].high > hi) hi = w->days[i].high;
+        const ui_weather_day_t *d = &w->days[wv->day_first + i];
+        if (i == 0 || d->low < lo) lo = d->low;
+        if (i == 0 || d->high > hi) hi = d->high;
     }
     for (int i = 0; i < UI_WX_DAYS; i++) {
         day_t *c = &s_day[i];
         ui_show(c->col, i < n);
         if (i >= n) continue;
-        const ui_weather_day_t *d = &w->days[i];
+        const ui_weather_day_t *d = &w->days[wv->day_first + i];
         place_column(c->col, i, n);
-        bool is_today = today >= 0 ? d->wday == today : i == 0;
+        const bool is_today = ui_wx_day_is_today(wv, w, wv->day_first + i);
         char buf[16];
-        if (is_today) snprintf(buf, sizeof(buf), "Today");
-        else snprintf(buf, sizeof(buf), "%.3s", ui_weekday(d->wday));
+        ui_wx_day_label(wv, w, wv->day_first + i, buf, sizeof(buf));
         set_text(c->label, buf);
         ui_text_color(c->label, is_today ? TK.text : TK.text2);
         draw_icon(c->icon, &c->drawn, d->code, true);
@@ -376,10 +260,9 @@ static void days_refresh(void)
 }
 
 // Shows the view the switch asks for, or the one that has entries.
-static void views_refresh(void)
+static void views_refresh(const ui_wx_view_t *wv)
 {
-    const ui_weather_t *w = &g_ui.weather;
-    const bool has[V_COUNT] = {w->n_hours > 0, w->n_days > 0};
+    const bool has[V_COUNT] = {wv->hour_n > 0, wv->day_n > 0};
     int v = s_view_sel;
     if (!has[v] && has[!v]) v = !v;
     for (int k = 0; k < V_COUNT; k++) ui_show(s_view[k], k == v);
@@ -391,18 +274,22 @@ static void views_refresh(void)
 static void view_cb(lv_event_t *e)
 {
     s_view_sel = (int)(intptr_t)lv_event_get_user_data(e);
-    views_refresh();
+    ui_wx_view_t wv;
+    ui_weather_view_now(&g_ui, &wv);
+    views_refresh(&wv);
 }
 
 static void refresh(void)
 {
     s_minute = now_minutes();
     if (!g_ui.weather.valid) return;  // the page is about to close (ui_set_weather -> ui_nav_layout)
-    hero_refresh();
-    details_refresh();
-    hours_refresh();
-    days_refresh();
-    views_refresh();
+    ui_wx_view_t wv;
+    ui_weather_view_now(&g_ui, &wv);
+    hero_refresh(&wv);
+    details_refresh(&wv);
+    hours_refresh(&wv);
+    days_refresh(&wv);
+    views_refresh(&wv);
 }
 
 // ---- page -----------------------------------------------------------------------------------

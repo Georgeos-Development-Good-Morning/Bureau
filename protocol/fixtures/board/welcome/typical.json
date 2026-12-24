@@ -8,6 +8,7 @@
       "h": 480,
       "on": true
     },
-    "art_max": 352
+    "art_max": 352,
+    "trial": false
   }
 }

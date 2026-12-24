@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use bureau_core::standing::Standing;
 use bureau_core::status::RunState;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -29,21 +30,24 @@ pub fn menu_text(state: RunState) -> &'static str {
     }
 }
 
-pub fn tooltip(state: RunState) -> &'static str {
-    match state {
-        RunState::Running => "Bureau",
-        RunState::Paused => "Bureau (paused)",
-        RunState::Blocked => "Bureau (another companion is running)",
-        RunState::Stopped => "Bureau (stopped)",
-    }
+/// The icon's tooltip: what the window's Status page says (`Standing`), shortened.
+pub fn tooltip(standing: &Standing) -> String {
+    standing.tooltip()
 }
 
-/// Called from whichever thread changed the companion's state.
-pub fn show_state(state: RunState) {
-    if let Some(ui) = UI.get() {
-        let _ = ui.pause.set_text(menu_text(state));
-        let _ = ui.tray.set_tooltip(Some(tooltip(state)));
-    }
+/// Called from whichever thread changed the companion's state or standing, and never waits for the
+/// main thread: `set_text` and `set_tooltip` do when called elsewhere, the caller may hold the
+/// companion's lock, and Quit takes that lock on the main thread (the two waited for each other).
+/// So the drawing is only handed over; the main thread draws in the order it was handed.
+pub fn show_state(state: RunState, standing: &Standing) {
+    let Some(ui) = UI.get() else { return };
+    let (text, tip) = (menu_text(state), tooltip(standing));
+    let _ = ui.tray.app_handle().run_on_main_thread(move || {
+        if let Some(ui) = UI.get() {
+            let _ = ui.pause.set_text(text);
+            let _ = ui.tray.set_tooltip(Some(tip));
+        }
+    });
 }
 
 /// The only addresses the settings window may be at: the app's own page. (Windows serves the
@@ -103,6 +107,7 @@ pub fn open_settings(app: &AppHandle) {
 
 pub fn build(app: &tauri::App, ctx: Shared) -> tauri::Result<()> {
     let state = ctx.controls.live().state;
+    let standing = ctx.controls.standing();
     let open = MenuItem::with_id(app, "open", "Open settings", true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", menu_text(state), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -113,7 +118,7 @@ pub fn build(app: &tauri::App, ctx: Shared) -> tauri::Result<()> {
         .ok_or_else(|| tauri::Error::AssetNotFound("icon".into()))?;
     let tray = TrayIconBuilder::new()
         .icon(icon)
-        .tooltip(tooltip(state))
+        .tooltip(tooltip(&standing))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -182,7 +187,8 @@ mod tests {
         assert_eq!(menu_text(RunState::Running), "Pause");
         for s in [RunState::Paused, RunState::Blocked, RunState::Stopped] {
             assert_eq!(menu_text(s), "Resume");
-            assert_ne!(tooltip(s), tooltip(RunState::Running));
+            assert_ne!(tooltip(&Standing::of_gate(s, "")), "Bureau");
         }
+        assert_eq!(tooltip(&Standing::paused()), "Bureau (paused)");
     }
 }

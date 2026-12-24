@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use bureau_mock_board::board::Ending;
 use bureau_mock_board::{Board, Options, OtaOptions, Shared, serve};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -589,12 +590,12 @@ async fn an_update_is_asked_allowed_and_installed() {
     .await;
     assert_eq!(status, 200, "{}", word(&body));
     assert!(word(&body).contains("restarting"));
-    assert_eq!(board.state().firmware, "0.3.18");
+    assert_eq!(board.view().firmware, "0.3.18");
     assert_eq!(board.state().ota.installed.len(), 1);
 }
 
 #[tokio::test]
-async fn updates_refuse_downgrades_unless_approved_and_a_rollback_keeps_the_old_firmware() {
+async fn updates_refuse_downgrades_unless_approved() {
     let tok = ("X-Bureau-Token", "dev");
     let (board, port) = start(Options {
         firmware: "0.3.17".into(),
@@ -631,25 +632,129 @@ async fn updates_refuse_downgrades_unless_approved_and_a_rollback_keeps_the_old_
     )
     .await;
     assert_eq!(status, 200, "a forced downgrade goes in");
-    assert_eq!(board.state().firmware, "0.3.10");
+    assert_eq!(board.view().firmware, "0.3.10");
+}
 
-    let (board, port) = start(Options {
+/// What a `hello` that yields finds: `None` when nothing answers (the board is away).
+async fn look(port: u16) -> Option<(String, Value)> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .ok()?;
+    ws.send(hello("dev", "LOOKER", true)).await.ok()?;
+    let answer = next(&mut ws).await?;
+    let _ = ws.close(None).await;
+    Some((answer.0, answer.1))
+}
+
+async fn install(port: u16, version: &str) {
+    let (status, _, body) = http(
+        port,
+        "POST",
+        "/update",
+        &[("X-Bureau-Token", "dev")],
+        &image(version, 5000),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", word(&body));
+}
+
+fn trial_board(ending: Ending) -> Options {
+    Options {
         firmware: "0.3.17".into(),
         ota: OtaOptions {
             confirm: false,
-            rollback: true,
+            ending,
+            away_s: 0.4,
+            trial_s: 0.6,
             ..OtaOptions::default()
         },
         ..Options::default()
+    }
+}
+
+/// What the board says now: `(firmware, trial)`, or `None` when it is away.
+async fn says(port: u16) -> Option<(String, Value)> {
+    let (_, data) = look(port).await?;
+    Some((
+        data["firmware"].as_str()?.to_string(),
+        data["trial"].clone(),
+    ))
+}
+
+async fn wait_until(what: &str, port: u16, mut done: impl FnMut(Option<(String, Value)>) -> bool) {
+    for _ in 0..200 {
+        if done(says(port).await) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// A real trial: the board restarts (the session is dropped, nothing answers for a while), comes
+/// back on the new firmware with `trial: true`, and keeps it.
+#[tokio::test]
+async fn an_install_restarts_the_board_into_a_trial_that_ends_kept() {
+    let (board, port) = start(trial_board(Ending::Kept)).await;
+    let mut session = signed_in(port).await;
+    assert_eq!(says(port).await.unwrap().1, json!(false)); // busy: yields to the one in place
+    install(port, "0.3.18").await;
+    assert!(
+        next(&mut session).await.is_none(),
+        "the session was dropped"
+    );
+    assert_eq!(says(port).await, None, "away: nothing answers");
+    wait_until("on trial", port, |s| {
+        s == Some(("0.3.18".into(), json!(true)))
     })
     .await;
-    let (status, _, _) = http(port, "POST", "/update", &[tok], &image("0.3.18", 5000)).await;
-    assert_eq!(status, 200);
+    wait_until("kept", port, |s| s == Some(("0.3.18".into(), json!(false)))).await;
+    assert_eq!(board.view().firmware, "0.3.18");
+}
+
+/// A companion that is signed in when the board is on trial gets `busy` with the firmware and
+/// trial, so one that follows an update needn't take the board.
+#[tokio::test]
+async fn busy_during_the_trial_names_the_firmware_and_the_trial() {
+    let (_, port) = start(trial_board(Ending::NoWifi)).await;
+    install(port, "0.3.18").await;
+    wait_until("back", port, |s| s.is_some()).await;
+    let _holder = signed_in(port).await;
+    let (kind, data) = look(port).await.unwrap();
+    assert_eq!(kind, "error");
+    assert_eq!(data["code"], "busy");
     assert_eq!(
-        board.state().firmware,
-        "0.3.17",
-        "and then it came back on the old one"
+        (&data["firmware"], &data["trial"]),
+        (&json!("0.3.18"), &json!(true))
     );
+}
+
+#[tokio::test]
+async fn a_crash_during_the_trial_goes_back_to_the_old_firmware() {
+    let (_, port) = start(trial_board(Ending::Crashes)).await;
+    install(port, "0.3.18").await;
+    wait_until("on trial", port, |s| {
+        s == Some(("0.3.18".into(), json!(true)))
+    })
+    .await;
+    wait_until("away", port, |s| s.is_none()).await;
+    wait_until("back on the old one", port, |s| {
+        s == Some(("0.3.17".into(), json!(false)))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_board_that_never_returns_never_answers_and_one_without_wifi_stays_on_trial() {
+    let (_, port) = start(trial_board(Ending::Vanishes)).await;
+    install(port, "0.3.18").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(says(port).await, None);
+
+    let (_, port) = start(trial_board(Ending::NoWifi)).await;
+    install(port, "0.3.18").await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(says(port).await, Some(("0.3.18".into(), json!(true))));
 }
 
 #[tokio::test]

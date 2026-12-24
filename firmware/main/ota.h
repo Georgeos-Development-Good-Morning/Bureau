@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdbool.h>
+
 #include "esp_http_server.h"
 
 // Firmware updates over Wi-Fi: the handler of POST /update (hub_server.c's route table). The
@@ -19,3 +21,7 @@ void ota_trial_begin(void);
 // the next restart (a crash included) returns to the previous one. A screen hung for a minute
 // is such a restart.
 void ota_confirm_when_healthy(void);
+
+// True from start-up while this firmware is on trial, until the moment it is confirmed (any task).
+// `welcome` and `busy` tell the companion.
+bool ota_firmware_on_trial(void);

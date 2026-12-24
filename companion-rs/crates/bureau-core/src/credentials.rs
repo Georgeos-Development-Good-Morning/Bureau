@@ -20,7 +20,10 @@ pub struct Credentials {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
-    #[error("no board token: pair this computer with `bureau pair`")]
+    #[error(
+        "no board token: pair this computer with `{}`",
+        crate::command::run("pair")
+    )]
     NoToken,
     #[error("{0}")]
     Credential(String),
@@ -36,10 +39,19 @@ impl From<CredentialError> for LoadError {
     }
 }
 
-const MISSING_CERT: &str = "the saved board certificate is missing or does not match the board credential; run `bureau pair` again";
+fn missing_cert() -> String {
+    format!(
+        "the saved board certificate is missing or does not match the board credential; run `{}` again",
+        crate::command::run("pair")
+    )
+}
 
-const PAIR_AGAIN: &str =
-    "this computer was paired without encryption; pair again with `bureau pair`";
+fn pair_again() -> String {
+    format!(
+        "this computer was paired without encryption; pair again with `{}`",
+        crate::command::run("pair")
+    )
+}
 
 /// Pure rules: `stored` is the keychain's `board-token` value, `pin` the saved certificate.
 pub fn resolve(
@@ -56,15 +68,16 @@ pub fn resolve(
             let cred = parse_board_credential(raw)?;
             match (cred.transport, &pin) {
                 (Transport::Plaintext, _) => {
-                    return Err(LoadError::Credential(PAIR_AGAIN.into()));
+                    return Err(LoadError::Credential(pair_again()));
                 }
                 (Transport::Tls, None) => {
-                    return Err(LoadError::Credential(MISSING_CERT.into()));
+                    return Err(LoadError::Credential(missing_cert()));
                 }
                 (Transport::Tls, Some(p)) if sha256_hex(p) != cred.cert_sha256 => {
-                    return Err(LoadError::Credential(
-                        "the saved board certificate does not match the board credential; run `bureau pair` again".into(),
-                    ));
+                    return Err(LoadError::Credential(format!(
+                        "the saved board certificate does not match the board credential; run `{}` again",
+                        crate::command::run("pair")
+                    )));
                 }
                 _ => cred.token,
             }
@@ -78,7 +91,7 @@ pub fn resolve(
             "the board token contains invalid characters".into(),
         ));
     }
-    let pin = pin.ok_or_else(|| LoadError::Credential(PAIR_AGAIN.into()))?; // an env token with no pairing at all
+    let pin = pin.ok_or_else(|| LoadError::Credential(pair_again()))?; // an env token with no pairing at all
     Ok(Credentials { token, pin })
 }
 

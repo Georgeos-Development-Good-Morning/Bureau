@@ -132,6 +132,13 @@ impl Cover {
         };
     }
 
+    /// The board dropped its cover (`forgot`): the cover of the track playing is sent again, from
+    /// the decode kept (the player is asked for it, nothing more).
+    pub fn forget(&mut self) {
+        self.track = None;
+        self.accent = None;
+    }
+
     /// The board's Wi-Fi strength, with hysteresis: small below -67 dBm, large again above -62.
     pub fn signal(&mut self, rssi: Option<i64>) {
         self.rssi = rssi;
@@ -416,6 +423,25 @@ mod tests {
             "stopped"
         );
         assert_eq!(a.calls.get(), 2, "nothing playing: not asked");
+    }
+
+    #[test]
+    fn a_cover_the_board_dropped_is_sent_again_with_its_accent_and_no_more_decoding() {
+        let a = Artwork::new(Some(png([29, 185, 84], 64, 64)));
+        let mut c = Cover::new(CoverSignal::new());
+        let t = Instant::now();
+        let first = ask(&mut c, SONG, t, &a).unwrap();
+        let accent = c.accent.clone();
+        assert!(accent.is_some());
+        assert!(ask(&mut c, SONG, t, &a).is_none());
+        c.forget();
+        assert_eq!(
+            ask(&mut c, SONG, t, &a),
+            Some(first),
+            "the same frame again"
+        );
+        assert_eq!(c.accent, accent);
+        assert!(ask(&mut c, SONG, t, &a).is_none(), "and once");
     }
 
     #[test]

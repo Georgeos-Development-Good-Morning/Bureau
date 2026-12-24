@@ -10,7 +10,9 @@
 
 int ui_transit_age_s(const ui_model_t *m, uint32_t now)
 {
-    return m->transit_tick ? ui_age_s(now, m->transit_tick) : -1;
+    if (!m->transit_tick) return -1;
+    int since = ui_age_s(now, m->transit_tick);
+    return m->transit.age_s > 1000000000 - since ? 1000000000 : m->transit.age_s + since;
 }
 
 // ---- buses -----------------------------------------------------------------------------------

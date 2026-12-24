@@ -33,6 +33,15 @@ void hub_session_init(const hub_session_config_t *cfg);
 // ---- for the UI: safe from any task ---------------------------------------------------------
 // True while a signed-in companion has sent something in the last 5 s.
 bool hub_session_online(void);
+// Which session is signed in (it goes up whenever the signed-in socket changes; 0 before the first).
+// A new session starts from nothing on both sides.
+uint32_t hub_session_number(void);
+// The board went offline and dropped what the computer told it, and `session` is what
+// hub_session_number() said before the board looked at the clock. Call it with the display lock
+// held, as the UI task runs. If that same session then carries on, its first message is answered
+// with `forgot` (once for each drop), so the computer sends everything again. Nothing is sent for
+// a session that had no `welcome` yet, nor for one that has ended since.
+void hub_session_dropped(uint32_t session);
 // Sends an `action` to the companion (kind: "shortcut" | "media" | "light" | "agent" | "github"): only
 // ui_actions_send() and, for a light, the page holding the tap ledger's action call it. Dropped if the
 // companion has gone or changed by the time it would be sent.
@@ -71,14 +80,15 @@ void hub_session_send_diag(const hub_diag_t *d);
 // ---- the transport seam ---------------------------------------------------------------------
 // Implemented by hub_server.c on the board and by the host tests.
 uint32_t hub_port_now_ms(void);   // a millisecond clock that may wrap around
+bool hub_port_firmware_on_trial(void);  // this firmware is not kept yet: `welcome` and `busy` say so
 bool hub_port_is_tls(int fd);
 uint64_t hub_port_conn_gen(int fd);  // zero if closed
 uint32_t hub_port_peer(int fd);   // the peer's address, only ever compared; 0 = unknown
 // Queues one text frame for `fd`, to be written by the web server task, which first asks
 // hub_session_send_ok(fd, conn_gen, companion, session). `close_after`: hang up once it is written.
 // `json` is NULL when there was no memory to print it: nothing to write, but a socket meant
-// to close still closes.
-void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session);
+// to close still closes. False: the frame could not be queued and is lost.
+bool hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session);
 void hub_port_close(int fd);      // hang up without an answer
 void hub_port_trust(int fd);      // signed in: big frames may take longer over weak Wi-Fi
 // Have hub_session_revalidate() run on the web server task, after the frame in hand.

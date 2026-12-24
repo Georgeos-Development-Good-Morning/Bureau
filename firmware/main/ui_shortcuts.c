@@ -147,12 +147,25 @@ static void timer_cb(lv_timer_t *t)
     if (!keys_feedback()) lv_timer_pause(t);
 }
 
+// A key runs the shortcut it showed when the finger went down: a `config` message can put another
+// one there before it lifts.
+static char s_held[sizeof(g_ui.shortcuts[0].id)];
+
+static void key_down_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_held[0] = 0;
+    if (i < g_ui.n_shortcuts) snprintf(s_held, sizeof(s_held), "%s", g_ui.shortcuts[i].id);
+}
+
 static void key_cb(lv_event_t *e)
 {
+    (void)e;
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;  // a swipe across the keys is not a tap
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i >= g_ui.n_shortcuts) return;
+    int i = 0;
+    while (i < g_ui.n_shortcuts && strcmp(g_ui.shortcuts[i].id, s_held) != 0) i++;
+    if (!s_held[0] || i >= g_ui.n_shortcuts) return;
     ui_actions_send(UI_ACT_SHORTCUT, g_ui.shortcuts[i].id);  // with the computer away: "Not sent"
     key_feedback(i);
     if (s_timer) lv_timer_resume(s_timer);
@@ -178,7 +191,8 @@ static shortcut_key_t *key_get(int i)
     k->key = ui_box(s_body);
     lv_obj_set_style_radius(k->key, UI_R_TILE, 0);
     lv_obj_add_flag(k->key, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(k->key, key_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(k->key, key_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(k->key, key_cb, LV_EVENT_CLICKED, NULL);
     // The lip: a thick bottom border. Pressed, the key sinks onto it.
     lv_obj_set_style_border_side(k->key, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_width(k->key, LIP, 0);

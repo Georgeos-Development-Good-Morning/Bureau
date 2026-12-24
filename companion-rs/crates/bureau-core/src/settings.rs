@@ -202,6 +202,27 @@ fn printable_key(key: &str) -> String {
     crate::text::printable(key, 40)
 }
 
+/// What the file's list of repositories holds that the window never showed (one past the first
+/// `MAX_REPOS`, one that isn't owner/name): the person didn't take it out, so it stays.
+fn unshown_repos(old: &toml_edit::Array, saved: &[String]) -> Vec<toml_edit::Value> {
+    let mut shown = 0;
+    old.iter()
+        .filter(|v| {
+            let repo = v.as_str().filter(|r| valid_repo(r));
+            if repo.is_some() && shown < MAX_REPOS {
+                shown += 1;
+                return false;
+            }
+            repo.is_none_or(|r| !saved.iter().any(|s| s == r))
+        })
+        .map(|v| {
+            let mut v = v.clone();
+            v.decor_mut().clear();
+            v
+        })
+        .collect()
+}
+
 /// `text` (the file as it is, or "") with `setting` set to `checked`. Comments and layout are
 /// kept; an existing value keeps its trailing comment. `Err` if the file isn't TOML or if
 /// the section is not a table (whether the result loads is `config::edit`'s to check).
@@ -236,6 +257,17 @@ pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String,
         .get_mut(table)
         .and_then(Item::as_table_like_mut)
         .ok_or_else(|| SettingError::File(format!("[{table}] is not a table")))?;
+    let mut new = new;
+    if let (Kind::Repos, Checked::List(shown), Some(old)) = (
+        setting.kind,
+        checked,
+        section.get(name).and_then(Item::as_array),
+    ) && let Some(list) = new.as_array_mut()
+    {
+        for kept in unshown_repos(old, shown) {
+            list.push(kept);
+        }
+    }
     match section.get_mut(name) {
         Some(item) => {
             // Keep the spacing and the comment at the end of the line.
@@ -625,6 +657,31 @@ repos = [\"x/y\"]  # mine
         );
         let out = set("", "github.repos", json!([])).unwrap();
         assert!(out.contains("[github]"), "{out}");
+    }
+
+    #[test]
+    fn repositories_the_window_did_not_show_stay_in_the_file() {
+        let file = "[github]\nrepos = [\"a/1\", \"a/2 typo\", 5, \"a/2\", \"a/3\", \"a/4\", \"a/5\", \"a/6\", \"a/7\", \"a/8\"]\n";
+        let saved = |text: &str, v: Value| {
+            let out = set(text, "github.repos", v).unwrap();
+            let doc: toml::Table = out.parse().unwrap();
+            let list = doc["github"]["repos"].as_array().unwrap().clone();
+            (out, serde_json::to_value(list).unwrap())
+        };
+        // a/3 taken out: what is past the six and what is no repository stay, after the rest.
+        let (out, list) = saved(file, json!(["a/1", "a/2", "a/4", "a/5", "a/6"]));
+        assert_eq!(
+            list,
+            json!([
+                "a/1", "a/2", "a/4", "a/5", "a/6", "a/2 typo", 5, "a/7", "a/8"
+            ])
+        );
+        // The same list saved again changes nothing; one of the unshown typed in is not doubled.
+        let now = SettingsView::new(&config::parse(&out).unwrap(), false).0["github.repos"].clone();
+        assert_eq!(now, json!(["a/1", "a/2", "a/4", "a/5", "a/6", "a/7"]));
+        assert_eq!(saved(&out, now).1.as_array().unwrap().len(), 9);
+        let (_, list) = saved(file, json!(["a/7"]));
+        assert_eq!(list, json!(["a/7", "a/2 typo", 5, "a/8"]));
     }
 
     #[test]

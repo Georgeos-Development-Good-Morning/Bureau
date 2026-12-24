@@ -80,8 +80,9 @@ bool ui_light_all_off(const ui_light_t *l, bool pending, int *verb);
 // *searching: it is being looked for (stale), not unreachable (a warning).
 bool ui_light_explain(const ui_light_t *l, char *buf, int n, bool *searching);
 
-// The Lights page header: lights and scenes shown, how many are on, how many can say, how many
-// aren't responding; and its text ("2 of 3 on · 1 not responding").
+// The one count of lights (the Lights page header, Home's tile and "All apps" read it, through
+// ui_summary.h): lights and scenes shown, how many are on, how many can say (a state is known;
+// an Apple Home switch never says), how many aren't responding; and its text ("2 of 3 on · 1 not responding").
 typedef struct {
     int lights, scenes, on, known, lost;
 } ui_lights_tally_t;

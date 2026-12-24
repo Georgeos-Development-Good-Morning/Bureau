@@ -9,7 +9,7 @@
 //! sent** (the address itself is the secret: it is never logged, and an error text carries the
 //! host only). Like the other internet sources, the system's proxy is honoured.
 //!
-//! Redirects are followed by hand. As in the uptime door, each hop is judged by the addresses its
+//! Redirects are followed by hand, by the rule both doors share (`redirects.rs`). As in the uptime door, each hop is judged by the addresses its
 //! host resolves to, and the connection goes only to those. The address the person typed may be
 //! on their own network (a Nextcloud at home), and may then redirect inside it; a public one may
 //! not send us there. Behind a system proxy the proxy looks the name up again, so there the
@@ -24,22 +24,13 @@ use reqwest::redirect::Policy;
 use url::{Host, Url};
 
 use crate::http_exchange::HttpExchange;
+use crate::redirects::{MAX_REDIRECTS, Refused, Trail, moved};
 use crate::uptime_http::{Door, SystemResolver, addresses, internal_ip};
 
-const MAX_REDIRECTS: usize = 5;
-
 pub struct HttpCalendar {
-    /// For an address with no name to pin (an IP literal, or a name only the proxy knows).
+    /// For an address with no name to pin (an IP literal).
     exchange: HttpExchange,
     door: Door,
-}
-
-/// The address the person gave, as it was found at the first hop.
-struct Given {
-    host: String,
-    addrs: Vec<IpAddr>,
-    /// Every address of it is inside this network: a calendar at home.
-    home: bool,
 }
 
 /// An http(s) address with a host.
@@ -66,13 +57,8 @@ impl HttpCalendar {
         })
     }
 
-    /// The exchange for this hop. `given` is None for the first one, which fills it.
-    fn hop(
-        &self,
-        url: &Url,
-        given: &mut Option<Given>,
-        left: Duration,
-    ) -> Result<HttpExchange, WebError> {
+    /// The exchange for this hop; `trail` judges where it may go (`redirects.rs`).
+    fn hop(&self, url: &Url, trail: &mut Trail, left: Duration) -> Result<HttpExchange, WebError> {
         let host = url.host_str().unwrap_or("the calendar").to_owned();
         let found = || -> Result<Vec<IpAddr>, WebError> {
             let runtime = tokio::runtime::Handle::try_current()
@@ -83,35 +69,22 @@ impl HttpCalendar {
                 .and_then(Result::ok)
                 .unwrap_or_default())
         };
-        let addrs = match given {
-            // The person's own host, again: the addresses it had, not a new answer. That lets a
-            // home server with both a home and a public address redirect to itself, and stops a
-            // public name that changes its answer between two hops.
-            Some(g) if g.host == host => g.addrs.clone(),
-            Some(g) => {
-                let addrs = found()?;
-                if addrs.is_empty() {
-                    return Err(WebError::Failed(format!("couldn't find {host}")));
-                }
-                if !g.home && addrs.iter().any(|ip| (self.door.internal)(*ip)) {
-                    return Err(WebError::Failed(
-                        "the calendar redirected to an address inside this network".into(),
-                    ));
-                }
-                addrs
-            }
-            None => {
-                let addrs = found()?;
-                *given = Some(Given {
-                    host,
-                    home: !addrs.is_empty() && addrs.iter().all(|ip| (self.door.internal)(*ip)),
-                    addrs: addrs.clone(),
-                });
-                addrs
-            }
+        let addrs = match trail.kept(&host) {
+            Some(addrs) => addrs,
+            None => trail.admit(&host, found()?).map_err(|why| {
+                WebError::Failed(match why {
+                    Refused::Unresolved => format!("couldn't find {host}"),
+                    Refused::Inside => {
+                        "the calendar redirected to an address inside this network".into()
+                    }
+                })
+            })?,
         };
         match url.host() {
-            Some(Host::Domain(name)) if !addrs.is_empty() => {
+            // A name nothing here resolves is pinned to no address at all: only a system proxy, which
+            // looks it up itself, can still reach it. Left to a second lookup of the client's own, a
+            // name that failed once could then answer with an address nobody judged.
+            Some(Host::Domain(name)) => {
                 let port = url.port_or_known_default().unwrap_or(443);
                 let addrs: Vec<SocketAddr> =
                     addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
@@ -146,19 +119,17 @@ impl WebGet for HttpCalendar {
         };
         let until = Instant::now() + timeout;
         let left = || until.saturating_duration_since(Instant::now());
-        let mut given = None;
+        let mut trail = Trail::new(self.door.internal);
         let mut headers = headers;
         for _ in 0..=MAX_REDIRECTS {
-            let exchange = self.hop(&current, &mut given, left())?;
+            let exchange = self.hop(&current, &mut trail, left())?;
             let reply = exchange.ask(&WebRequest::get(
                 current.as_str(),
                 headers,
                 max_bytes,
                 left(),
             ))?;
-            let to = reply
-                .header("location")
-                .filter(|_| matches!(reply.status, 301 | 302 | 303 | 307 | 308));
+            let to = reply.header("location").filter(|_| moved(reply.status));
             let Some(to) = to else {
                 return reply.into_body();
             };
@@ -436,6 +407,18 @@ mod tests {
             let url = url.replacen('/', &format!(":{port}/"), 1);
             assert_eq!(read(names, format!("http://{url}")).await, Ok(()), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_name_whose_lookup_failed_is_not_looked_up_again_behind_the_doors_back() {
+        // The system does know "localhost": the client asking it by itself would get there.
+        let names: &[(&str, &[&str])] = &[("localhost", &["", "127.0.0.1"])];
+        let (port, count) = anywhere().await;
+        for path in ["ok", "to/localhost"] {
+            let url = format!("http://localhost:{port}/{path}");
+            assert!(read(names, url).await.is_err());
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

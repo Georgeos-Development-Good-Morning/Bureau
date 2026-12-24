@@ -55,6 +55,9 @@ pub struct SessionResult {
 
 use crate::link::{LinkError, answer_to_hello, describe_busy};
 
+/// How long `why_lost` reads on: what it looks for has already come.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
 async fn send<S>(ws: &mut S, frame: Ws) -> Result<(), String>
 where
     S: Sink<Ws, Error = WsError> + Unpin,
@@ -85,8 +88,30 @@ where
     Ok(())
 }
 
+/// How a session ended whose sending failed with `why`. The board may have said it first: a
+/// `replaced` that came while a big frame went out is still unread, and taking that for a lost
+/// connection would have this companion take the board straight back from the new one.
+async fn why_lost<S>(ws: &mut S, token: &str, why: String) -> End
+where
+    S: Stream<Item = Result<Ws, WsError>> + Unpin,
+{
+    let said = async {
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Ws::Text(text) = frame
+                && let Ok(m) = Message::decode(&text)
+                && let Reply::Busy { code, by, .. } = classify_reply(&m, &[token])
+            {
+                return Some(End::Busy(describe_busy(&code, &by)));
+            }
+        }
+        None
+    };
+    let said = tokio::time::timeout(LAST_WORDS, said).await;
+    said.ok().flatten().unwrap_or(End::Lost(why))
+}
+
 /// What the companion does with the messages the board sends after `welcome` (everything
-/// except the `busy`/`replaced` errors, which end the session, and `screen`, which is for the
+/// except the `busy`/`replaced` errors, which end the session, and `screen` and `forgot`, which are for the
 /// feeds): `diag`, `action`.
 /// `handle` must not block: do the work on another task and put any answer into `out`.
 pub trait BoardHandler: Send + Sync + 'static {
@@ -115,6 +140,8 @@ pub struct Extras {
     /// Whether the board's screen is lit, as this session last heard (`welcome`, `screen`). The
     /// feeds follow it.
     screen: watch::Sender<bool>,
+    /// Counts the board's `forgot` messages; the feeds send everything again for each.
+    forgot: watch::Sender<u32>,
 }
 
 /// What `Extras::on_welcome` holds.
@@ -130,6 +157,7 @@ impl Extras {
             telemetry: Arc::default(),
             on_welcome: None,
             screen: watch::Sender::new(true),
+            forgot: watch::Sender::new(0),
         }
     }
 
@@ -177,7 +205,8 @@ where
 {
     let feeds = feeds
         .noting_to(extras.telemetry.clone())
-        .watching(extras.screen.clone());
+        .watching(extras.screen.clone())
+        .forgetting(extras.forgot.clone());
     run_with(ws, hello, token, extras, move |welcome, tx| {
         tokio::spawn(feeds.run(welcome, tx, log_troubles()))
     })
@@ -280,12 +309,16 @@ where
                     Some(Ok(Ws::Close(_))) => break End::Closed,
                     Some(Ok(Ws::Text(text))) => match Message::decode(&text) {
                         Ok(m) => match classify_reply(&m, &[token]) {
-                            Reply::Busy { code, by } => break End::Busy(describe_busy(&code, &by)),
+                            Reply::Busy { code, by, .. } => break End::Busy(describe_busy(&code, &by)),
                             _ if m.kind == "screen" => {
                                 if let Some(on) = screen_change(&m) {
                                     tracing::debug!("the board's screen is {}", if on { "on" } else { "dark" });
                                     extras.screen.send_replace(on);
                                 }
+                            }
+                            _ if m.kind == "forgot" => {
+                                tracing::debug!("the board forgot what it was sent: sending it all again");
+                                extras.forgot.send_modify(|n| *n = n.wrapping_add(1));
                             }
                             _ => extras.handler.handle(m, tx.clone()),
                         },
@@ -304,12 +337,12 @@ where
                     Outgoing::Binary(b) => Ws::binary(b),
                 };
                 if let Err(e) = send_unheard(&mut ws, frame, &mut last_heard).await {
-                    break End::Lost(e);
+                    break why_lost(&mut ws, token, e).await;
                 }
             }
             _ = ping.tick() => {
                 if let Err(e) = send_unheard(&mut ws, Ws::Ping(Default::default()), &mut last_heard).await {
-                    break End::Lost(e);
+                    break why_lost(&mut ws, token, e).await;
                 }
             }
             () = tokio::time::sleep_until(last_heard + SILENCE_LIMIT) => {
@@ -438,6 +471,8 @@ mod tests {
         big: usize,
         delay: Duration,
         waiting: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+        /// The connection is gone by the time the frame is out.
+        breaks: bool,
     }
 
     impl Stream for SlowSend {
@@ -473,6 +508,9 @@ mod tests {
             if let Some(wait) = me.waiting.as_mut() {
                 std::task::ready!(std::future::Future::poll(wait.as_mut(), cx));
                 me.waiting = None;
+                if me.breaks {
+                    return std::task::Poll::Ready(Err(WsError::ConnectionClosed));
+                }
             }
             std::pin::Pin::new(&mut me.inner).poll_flush(cx)
         }
@@ -504,6 +542,7 @@ mod tests {
             big: 64 * 1024,
             delay: Duration::from_secs(45),
             waiting: None,
+            breaks: false,
         };
         let cover = 248 * 1024;
         assert!(send_timeout(cover) > Duration::from_secs(45));
@@ -526,6 +565,49 @@ mod tests {
         board.abort();
         assert_eq!(result.end, End::Closed);
         assert!(Instant::now() - t0 >= Duration::from_secs(150));
+    }
+
+    /// Another companion takes the board while a cover goes out: the send fails, but what the
+    /// board said before it hung up is why the session ended, so this one waits its turn.
+    #[tokio::test(start_paused = true)]
+    async fn replaced_in_the_middle_of_a_send_is_busy_not_lost() {
+        for said in [true, false] {
+            let (client, mut server) = pair(64 * 1024).await;
+            let board = tokio::spawn(async move {
+                let _hello = server.next().await;
+                server.send(welcome_frame()).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                if said {
+                    let data = json!({"code": "replaced", "by": "laptop"});
+                    let why = Message::new("error", data.as_object().unwrap().clone());
+                    server.send(Ws::text(why.encode())).await.unwrap();
+                }
+                while server.next().await.is_some() {}
+            });
+            let breaking = SlowSend {
+                inner: client,
+                big: 64 * 1024,
+                delay: Duration::from_secs(20),
+                waiting: None,
+                breaks: true,
+            };
+            let feeds = move |_w: Welcome, tx: mpsc::Sender<Outgoing>| {
+                tokio::spawn(async move {
+                    let cover = vec![7u8; 100 * 1024];
+                    tx.send(Outgoing::Binary(cover)).await.unwrap();
+                    tx.closed().await;
+                })
+            };
+            let end = run_with(breaking, hello_msg(), "tok-en-value", extras(), feeds)
+                .await
+                .end;
+            board.abort();
+            match end {
+                End::Busy(who) => assert!(said && who.contains("laptop"), "{who}"),
+                End::Lost(_) => assert!(!said),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// When the session ends its feeds are told (each feed's `end()`), not just aborted.
@@ -566,6 +648,61 @@ mod tests {
         board.abort();
         assert_eq!(result.end, End::Closed);
         assert_eq!(ended.load(Ordering::SeqCst), 1, "end() ran once");
+    }
+
+    /// The board's `forgot` (and nothing else of the kind): every feed sends its message again,
+    /// unchanged, and the handler never hears of it.
+    #[tokio::test(start_paused = true)]
+    async fn forgot_makes_the_feeds_send_again_and_is_not_the_handlers() {
+        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
+        struct Same;
+        impl Feed for Same {
+            fn name(&self) -> &'static str {
+                "same"
+            }
+            fn policy(&self) -> Policy {
+                Policy::new(Duration::from_secs(1000)) // never of itself, and not `always`
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                Vec::new()
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(json!({"n": 1}).as_object().cloned())
+            }
+        }
+        struct Nothing;
+        impl BoardHandler for Nothing {
+            fn handle(&self, m: Message, _out: mpsc::Sender<Outgoing>) {
+                panic!("{} is the session's own", m.kind);
+            }
+        }
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let frame = |kind: &str| Ws::text(Message::new(kind, Default::default()).encode());
+            let _hello = server.next().await;
+            server.send(frame("welcome")).await.unwrap();
+            let mut said = vec![];
+            for _ in 0..3 {
+                let Some(Ok(Ws::Text(t))) = server.next().await else {
+                    panic!("a message")
+                };
+                said.push(Message::decode(&t).unwrap().kind);
+                server.send(frame("forgot")).await.unwrap();
+            }
+            let _ = server.close(None).await;
+            said
+        });
+        let feeds = FeedSet::new(vec![spec(|| Box::new(Same))]);
+        let result = run(
+            client,
+            hello_msg(),
+            "tok-en-value",
+            feeds,
+            Extras::new(None, Arc::new(Nothing)),
+        )
+        .await;
+        assert_eq!(result.end, End::Closed);
+        assert_eq!(board.await.unwrap(), ["same", "same", "same"]);
     }
 
     /// What each feed is told of the screen: `welcome`'s word, then each `screen`.
@@ -683,12 +820,13 @@ mod tests {
         let End::Lost(why) = result.end else {
             panic!("expected Lost, got {:?}", result.end)
         };
-        // 64 KB: 20 s + 8 s, then at most the 2 s the polite close may take on a stuck pipe
+        // 64 KB: 20 s + 8 s, then at most a last look for why, and the 2 s the polite close may
+        // take on a stuck pipe
         let deadline = send_timeout(64 * 1024);
         assert!(why.contains("stopped accepting data for 28 s"), "{why}");
         let took = Instant::now() - t0;
         assert!(
-            took >= deadline && took <= deadline + Duration::from_secs(2),
+            took >= deadline && took <= deadline + LAST_WORDS + Duration::from_secs(2),
             "{took:?}"
         );
     }

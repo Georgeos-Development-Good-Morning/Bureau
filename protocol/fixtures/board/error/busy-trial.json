@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "error",
+  "data": {
+    "code": "busy",
+    "by": "desk",
+    "firmware": "0.4.8117",
+    "trial": true
+  }
+}

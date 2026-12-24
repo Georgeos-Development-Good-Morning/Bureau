@@ -12,6 +12,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ui_press.h"
+
 #define OC_ASK_MS      (60 * 1000)        // how long the board waits for a tap
 #define OC_GRANT_MS    (5 * 60 * 1000)    // how long an Allow stays good for the image to arrive
 #define OC_COOLDOWN_MS (15 * 1000)        // after Deny or no answer, nobody may ask again for this long
@@ -84,9 +86,7 @@ int oc_remaining_s(oc_t *c, uint64_t now);
 
 typedef struct {
     bool shown;
-    bool press_valid;
-    bool release_valid;  // LVGL sends RELEASED before CLICKED
-    uint32_t armed_at;   // Allow counts from armed_at + OC_ARM_MS
+    ui_press_t press;  // Allow counts from press.armed_at + OC_ARM_MS (ui_press.h)
 } oc_dialog_t;
 
 // The dialog went up (arms Allow's delay) / came down.

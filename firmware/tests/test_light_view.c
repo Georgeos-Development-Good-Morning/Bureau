@@ -351,9 +351,9 @@ static void test_tally(void)
                         apple(false), plain(-1, -1)};
     ls[5].scene = true;
     ui_lights_tally_t t = ui_lights_tally(ls, 6);
-    CHECK(t.lights == 5 && t.scenes == 1 && t.on == 1 && t.known == 3 && t.lost == 1);
+    CHECK(t.lights == 5 && t.scenes == 1 && t.on == 1 && t.known == 2 && t.lost == 1);  // the switch that never says is not counted
     ui_lights_tally_text(&t, buf, sizeof(buf));
-    CHECK(strcmp(buf, "1 of 3 on · 1 not responding") == 0);
+    CHECK(strcmp(buf, "1 of 2 on · 1 not responding") == 0);
     t = ui_lights_tally(ls, 2);
     ui_lights_tally_text(&t, buf, sizeof(buf));
     CHECK(strcmp(buf, "1 of 2 on") == 0);

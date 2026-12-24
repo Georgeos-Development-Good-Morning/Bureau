@@ -25,7 +25,7 @@ use jiff::{Span, Timestamp};
 use serde_json::{Value, json};
 
 use crate::uptime::redact_url;
-use crate::web::{Backoff, Clock, WebGet};
+use crate::web::{Backoff, Clock, Trouble, WebGet};
 
 /// Rows on the board.
 pub const MAX_EVENTS: usize = 6;
@@ -41,110 +41,12 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 pub const PERIOD: Duration = Duration::from_secs(600);
 /// Each request has its own 20 s limit; this is for several feeds in a row.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
-/// How far ahead to look, unless config.toml says.
-pub const DEFAULT_DAYS: i64 = 90;
+pub use bureau_core::config::countdowns::DEFAULT_DAYS;
 
 // ---- config --------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CountdownConfig {
-    pub urls: Vec<String>,
-    /// (title, date) from the config.
-    pub events: Vec<(String, Date)>,
-    /// How far ahead to look.
-    pub days: i64,
-}
-
-impl Default for CountdownConfig {
-    fn default() -> Self {
-        Self {
-            urls: Vec::new(),
-            events: Vec::new(),
-            days: DEFAULT_DAYS,
-        }
-    }
-}
-
-/// A date as config.toml gives it: a TOML date (or date-time, of which the date counts), or text
-/// `2026-12-15`.
-fn config_date(value: &toml::Value) -> Option<Date> {
-    match value {
-        toml::Value::Datetime(dt) => {
-            let d = dt.date?;
-            Date::new(
-                i16::try_from(d.year).ok()?,
-                i8::try_from(d.month).ok()?,
-                i8::try_from(d.day).ok()?,
-            )
-            .ok()
-        }
-        toml::Value::String(s) => {
-            let s = s.trim();
-            if s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()) {
-                ymd(s)
-            } else {
-                s.parse::<Date>().ok().filter(|_| s.len() == 10)
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The text of a TOML value (strings as they are), as Python's `str()` would show it.
-fn text(value: &toml::Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
-impl CountdownConfig {
-    /// `[countdowns]` (`urls`, `days`) and `[[countdowns.events]]` (`title`, `date`). Anything
-    /// wrong with an entry is noted and the entry is left out.
-    pub fn from_table(rest: &toml::Table, notes: &mut Vec<String>) -> Self {
-        let Some(section) = rest.get("countdowns").and_then(toml::Value::as_table) else {
-            return Self::default();
-        };
-        let urls = match section.get("urls") {
-            None => Vec::new(),
-            Some(toml::Value::Array(list)) => list.iter().map(text).collect(),
-            Some(_) => {
-                notes.push("[countdowns] urls must be a list of addresses".into());
-                Vec::new()
-            }
-        };
-        let mut events = Vec::new();
-        for entry in section
-            .get("events")
-            .and_then(toml::Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
-            let title = entry.get("title").map_or_else(|| "?".to_string(), text);
-            match entry.get("date").and_then(config_date) {
-                // the board needs a title to show
-                Some(date) => {
-                    events.push((if title.is_empty() { "?".into() } else { title }, date))
-                }
-                None => notes.push(format!("countdown {title:?} needs a date like 2026-12-15")),
-            }
-        }
-        let days = match section.get("days") {
-            None => DEFAULT_DAYS,
-            Some(toml::Value::Integer(n)) => *n,
-            Some(toml::Value::Float(f)) if f.is_finite() => f.trunc() as i64,
-            Some(toml::Value::String(s)) if s.trim().parse::<i64>().is_ok() => {
-                s.trim().parse().unwrap_or(DEFAULT_DAYS)
-            }
-            Some(_) => {
-                notes.push(format!(
-                    "[countdowns] days must be a number; using {DEFAULT_DAYS}"
-                ));
-                DEFAULT_DAYS
-            }
-        };
-        Self { urls, events, days }
-    }
-}
+/// What `[countdowns]` says (`Config::countdowns`).
+pub use bureau_core::config::countdowns::CountdownsSection as CountdownConfig;
 
 // ---- ICS -----------------------------------------------------------------------------------------
 
@@ -215,24 +117,63 @@ fn start_date(tzid: Option<&str>, value: &str, zone: &TimeZone) -> Option<Date> 
     Some(when.date()) // unknown zone: treat as local time
 }
 
-/// The next date of a yearly event that began on `start`, from `today` on. One on 29 February
+/// The next date of a yearly event that began on `start`, from `today` on; None when its `rule`
+/// (an RRULE in upper case) has ended: past its `UNTIL`, or its `COUNT` used up. One on 29 February
 /// falls on 1 March in a common year.
-fn next_yearly(start: Date, today: Date) -> Date {
-    let in_year = |year: i16| {
+fn next_yearly(
+    start: Date,
+    all_day: bool,
+    today: Date,
+    rule: &str,
+    zone: &TimeZone,
+) -> Option<Date> {
+    let part = |name: &str| {
+        rule.split(';')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| k.trim() == name)
+            .map(|(_, v)| v.trim())
+    };
+    let number = |name: &str| part(name)?.parse::<i32>().ok().filter(|n| *n > 0);
+    let every = number("INTERVAL").unwrap_or(1);
+    // Some feeds give an all-day event an UNTIL in UTC, meaning the day it names: midnight there is
+    // the day before here, west of it.
+    let until = part("UNTIL").and_then(|v| {
+        let v = if all_day { v.get(..8)? } else { v };
+        start_date(None, v, zone)
+    });
+    let nth = |n: i32| {
+        let years = n.checked_mul(every)?;
+        let year = i16::try_from(i32::from(start.year()).checked_add(years)?).ok()?;
         let same_day = start.with().year(year).build();
         same_day.or_else(|_| Date::new(year, 3, 1)).ok()
     };
-    let this_year = in_year(today.year()).filter(|d| *d >= today);
-    this_year
-        .or_else(|| in_year(today.year().checked_add(1)?))
-        .unwrap_or(today)
+    // The last one not after this year; when that has been, the one after it.
+    let n = (i32::from(today.year()) - i32::from(start.year())).max(0) / every;
+    (n..=n + 1)
+        .filter(|n| number("COUNT").is_none_or(|count| *n < count))
+        .filter_map(nth)
+        .find(|d| *d >= today)
+        .filter(|d| until.is_none_or(|last| *d <= last))
+}
+
+/// Whether a reply is a calendar at all: a sign-in or error page can come with a 200 too.
+fn is_calendar(body: &str) -> bool {
+    const BEGIN: &str = "BEGIN:VCALENDAR";
+    body.trim_start_matches('\u{feff}')
+        .trim_start()
+        .get(..BEGIN.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(BEGIN))
 }
 
 struct Event {
     title: Option<String>,
     start: Option<Date>,
+    /// Its start is a date without a time.
+    all_day: bool,
     rrule: String,
     status: String,
+    /// How deep in a part of the event (an alarm, `BEGIN:VALARM`): its lines are not the event's.
+    inner: u32,
 }
 
 /// The events of an ICS text, one logical (unfolded) line at a time.
@@ -250,16 +191,21 @@ impl IcsReader<'_> {
             self.current = Some(Event {
                 title: None,
                 start: None,
+                all_day: false,
                 rrule: String::new(),
                 status: String::new(),
+                inner: 0,
             });
         } else if line == "END:VEVENT" {
             if let Some(ev) = self.current.take()
                 && let Some(mut start) = ev.start
                 && ev.status != "CANCELLED"
             {
-                if ev.rrule.contains("FREQ=YEARLY") && start < today {
-                    start = next_yearly(start, today);
+                if ev.rrule.contains("FREQ=YEARLY")
+                    && start < today
+                    && let Some(next) = next_yearly(start, ev.all_day, today, &ev.rrule, zone)
+                {
+                    start = next;
                 }
                 if start >= today {
                     let title = ev.title.filter(|t| !t.is_empty());
@@ -270,6 +216,14 @@ impl IcsReader<'_> {
         } else if let Some(ev) = self.current.as_mut()
             && let Some((head, value)) = line.split_once(':')
         {
+            match head {
+                "BEGIN" => ev.inner += 1,
+                "END" => ev.inner = ev.inner.saturating_sub(1),
+                _ => {}
+            }
+            if ev.inner > 0 {
+                return;
+            }
             let mut parts = head.split(';');
             let name = parts.next().unwrap_or("").to_uppercase();
             let tzid = parts
@@ -278,7 +232,10 @@ impl IcsReader<'_> {
                 .map(|(_, v)| v);
             match name.as_str() {
                 "SUMMARY" => ev.title = Some(unescape(value)),
-                "DTSTART" => ev.start = start_date(tzid, value, zone),
+                "DTSTART" => {
+                    ev.start = start_date(tzid, value, zone);
+                    ev.all_day = !value.contains('T');
+                }
                 "RRULE" => ev.rrule = value.to_uppercase(),
                 "STATUS" => ev.status = value.trim().to_uppercase(),
                 _ => {}
@@ -365,6 +322,7 @@ pub struct Countdowns {
     /// doesn't throw away the others'. Every feed starts "due", so the first read fetches
     /// straight away.
     calendars: Mutex<Vec<Calendar>>,
+    trouble: Mutex<Trouble>,
 }
 
 impl Countdowns {
@@ -385,6 +343,7 @@ impl Countdowns {
             web,
             clock,
             calendars: Mutex::new(calendars),
+            trouble: Mutex::new(Trouble::new("the calendars were refused")),
         }
     }
 
@@ -408,7 +367,20 @@ impl Countdowns {
             .web
             .get(&url, &[], MAX_BYTES, FETCH_TIMEOUT)
             .map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if !is_calendar(&body) {
+            return Err("the answer is not a calendar".into());
+        }
+        Ok(body)
+    }
+
+    fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
+        self.trouble.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Why a calendar could not be fetched on its last try (the events it had are still shown).
+    pub fn failing(&self) -> Option<String> {
+        self.trouble().text()
     }
 
     /// Blocking (network, every half hour per feed). The `countdowns` payload for today.
@@ -421,7 +393,6 @@ impl Countdowns {
 
     pub fn read_on(&self, today: Date) -> Payload {
         let zone = self.clock.zone();
-        let mut events: Vec<(String, Date)> = Vec::new();
         let mut calendars = self.calendars.lock().unwrap_or_else(|e| e.into_inner());
         for (n, cal) in calendars.iter_mut().enumerate() {
             if cal.backoff.ready(self.clock.mono()) {
@@ -429,8 +400,11 @@ impl Countdowns {
                     Ok(body) => {
                         cal.events = parse_ics(&body, today, &zone);
                         cal.backoff.success(self.clock.mono());
+                        self.trouble().worked(&format!("calendar {}", n + 1));
                     }
                     Err(why) => {
+                        // Never the address (a secret): `why` is the service's status or ours.
+                        self.trouble().failing(&format!("calendar {}", n + 1), &why);
                         // network, 404, not a calendar: keep what we had
                         let delay = cal.backoff.failure(self.clock.mono());
                         // The address is a secret; only its host goes in the log.
@@ -442,6 +416,23 @@ impl Countdowns {
                     }
                 }
             }
+        }
+        drop(calendars);
+        self.remembered_on(today)
+    }
+
+    /// The `countdowns` payload for today from the calendars as last read: no call.
+    pub fn remembered(&self) -> Payload {
+        let zone = self.clock.zone();
+        let now = Timestamp::from_second(self.clock.now().floor() as i64)
+            .unwrap_or(Timestamp::UNIX_EPOCH);
+        self.remembered_on(zone.to_datetime(now).date())
+    }
+
+    fn remembered_on(&self, today: Date) -> Payload {
+        let mut events: Vec<(String, Date)> = Vec::new();
+        let calendars = self.calendars.lock().unwrap_or_else(|e| e.into_inner());
+        for cal in calendars.iter() {
             events.extend(cal.events.iter().cloned());
         }
         drop(calendars);
@@ -476,6 +467,7 @@ impl Feed for CountdownsFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }
@@ -486,6 +478,14 @@ impl Feed for CountdownsFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
+    }
+
+    fn remembered(&mut self, _last: &Payload) -> Payload {
+        self.source.remembered()
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.source.failing()
     }
 }
 
@@ -563,6 +563,68 @@ END:VCALENDAR\r
         assert!(!events.contains_key("Old meeting") && !events.contains_key("Weekly standup"));
         assert!(!events.contains_key("Cancelled thing"));
         assert!(parse("not a calendar", TODAY).is_empty());
+    }
+
+    #[test]
+    fn an_alarm_inside_an_event_does_not_rename_or_move_it() {
+        let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Dentist\r\n\
+            DTSTART;VALUE=DATE:20261201\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\n\
+            SUMMARY:Alarm notification\r\nDTSTART;VALUE=DATE:20270101\r\nEND:VALARM\r\n\
+            STATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(parse(text, TODAY), [("Dentist".into(), d(2026, 12, 1))]);
+        // What follows the alarm is the event's again; an alarm never closed ends with its event.
+        let gone = text.replace("CONFIRMED", "CANCELLED");
+        assert!(parse(&gone, TODAY).is_empty());
+        let open = format!(
+            "{}{}",
+            text.replace("END:VALARM\r\n", "")
+                .replace("END:VCALENDAR\r\n", ""),
+            text.replace("Dentist", "Second")
+        );
+        assert_eq!(parse(&open, TODAY).len(), 2);
+    }
+
+    #[test]
+    fn an_all_day_events_utc_until_is_the_day_it_names() {
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        let on = |start: &str| {
+            let text = format!(
+                "BEGIN:VEVENT\nSUMMARY:x\nDTSTART{start}\nRRULE:FREQ=YEARLY;UNTIL=20270105T000000Z\nEND:VEVENT\n"
+            );
+            parse_ics(&text, d(2026, 11, 23), &new_york).pop()
+        };
+        assert_eq!(
+            on(";VALUE=DATE:20200105"),
+            Some(("x".into(), d(2027, 1, 5)))
+        );
+        // At 10:00 that day it is over: UNTIL was 19:00 the evening before.
+        assert_eq!(on(":20200105T100000"), None);
+    }
+
+    #[test]
+    fn a_yearly_event_ends_and_skips_years_as_its_rule_says() {
+        let on = |start: &str, rule: &str| {
+            let text = format!(
+                "BEGIN:VEVENT\nSUMMARY:x\nDTSTART;VALUE=DATE:{start}\nRRULE:FREQ=YEARLY{rule}\nEND:VEVENT\n"
+            );
+            parse(&text, TODAY).first().map(|(_, when)| *when)
+        };
+        // TODAY is 2026-11-23.
+        assert_eq!(on("20200105", ""), Some(d(2027, 1, 5)));
+        assert_eq!(on("20200105", ";UNTIL=20270105"), Some(d(2027, 1, 5)));
+        assert_eq!(on("20200105", ";UNTIL=20270104"), None);
+        assert_eq!(on("20200105", ";UNTIL=20260105T000000Z"), None);
+        assert_eq!(on("20200105", ";COUNT=8"), Some(d(2027, 1, 5)));
+        assert_eq!(on("20200105", ";COUNT=7"), None);
+        assert_eq!(on("20201201", ";INTERVAL=2"), Some(d(2026, 12, 1)));
+        assert_eq!(on("20200105", ";INTERVAL=2"), Some(d(2028, 1, 5)));
+        assert_eq!(on("20210105", ";INTERVAL=2;COUNT=3"), None);
+        // Nonsense is no rule: every year, for ever.
+        assert_eq!(
+            on("20200105", ";INTERVAL=0;COUNT=x;UNTIL=soon"),
+            Some(d(2027, 1, 5))
+        );
+        assert_eq!(on("20200229", ""), Some(d(2027, 3, 1)));
     }
 
     #[test]
@@ -819,6 +881,45 @@ END:VCALENDAR\r
         assert_eq!(web.calls(), before + 1, "the good feed is not due");
     }
 
+    /// A calendar that fails is said to fail (which one, not where it is: the address is a
+    /// secret), and what the feed had stays.
+    #[test]
+    fn a_failing_calendar_is_reported_without_its_address() {
+        let secret = "https://calendar.example/private-path?key=private-key";
+        let (c, web, clock) = source(&[secret], vec![]);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        let first = c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
+        clock.advance(31.0 * 60.0);
+        web.queue(Err(WebError::Status(503)));
+        assert_eq!(c.read_on(TODAY), first, "the last good copy is kept");
+        let why = c.failing().expect("reported");
+        assert!(why.contains("HTTP 503"), "{why}");
+        assert!(!why.contains("private"), "{why}");
+        clock.advance(100.0);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
+    }
+
+    #[test]
+    fn a_page_that_is_no_calendar_is_a_failure_and_the_events_stay() {
+        let (c, web, clock) = source(&["https://x/cal.ics"], vec![]);
+        web.queue(Ok(format!("\u{feff}{ICS}").into_bytes()));
+        let first = c.read_on(TODAY);
+        assert!(!titles(&first).is_empty());
+        clock.advance(31.0 * 60.0);
+        web.queue(Ok(b"<!doctype html><title>Sign in</title>".to_vec()));
+        assert_eq!(c.read_on(TODAY), first);
+        let why = c.failing().expect("reported");
+        assert!(why.contains("not a calendar"), "{why}");
+        // A calendar with nothing in it is one.
+        clock.advance(100.0);
+        web.queue(Ok(b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".to_vec()));
+        assert_eq!(titles(&c.read_on(TODAY)), Vec::<String>::new());
+        assert_eq!(c.failing(), None);
+    }
+
     #[test]
     fn webcal_is_https_and_nothing_of_ours_is_sent() {
         let (c, web, _) = source(
@@ -953,7 +1054,9 @@ END:VCALENDAR\r
 
     fn config(text: &str) -> (CountdownConfig, Vec<String>) {
         let mut notes = Vec::new();
-        let c = CountdownConfig::from_table(&text.parse().unwrap(), &mut notes);
+        let c = bureau_core::config::parse(text)
+            .unwrap()
+            .countdowns(&mut notes);
         (c, notes)
     }
 

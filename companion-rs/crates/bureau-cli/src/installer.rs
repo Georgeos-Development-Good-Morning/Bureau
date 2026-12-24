@@ -178,6 +178,24 @@ mod tests {
         // The install folder may not climb out of where it seems to be.
         has("${StrStr} $R5 \"$INSTDIR\" \"..\"");
         has("${OrIf} $R5 != \"\"");
+        // Nor may one picked on the folder page.
+        let page = nsi.find("!insertmacro MUI_PAGE_DIRECTORY").unwrap();
+        let leave = nsi.find("MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryChosen");
+        assert!(leave.is_some_and(|at| at < page));
+        has("Function DirectoryChosen\n  Call CheckInstDir");
+        // A program file in use is moved aside; what was moved goes with the next setup or the
+        // uninstaller.
+        assert_eq!(
+            nsi.matches("${DeleteOld} \"$INSTDIR\\bureau-cli.exe\"")
+                .count(),
+            2
+        );
+        // The uninstaller takes Bureau out of the agents' settings before its program goes.
+        let deleted = nsi.find("Delete \"$INSTDIR\\bureau-cli.exe\"").unwrap();
+        for command in ["claude-setup", "omp-setup"] {
+            let call = format!("helper.exe\" {command} --remove --write'");
+            assert!(nsi.find(&call).is_some_and(|at| at < deleted), "{command}");
+        }
         // Non-solid compression.
         assert!(nsi.lines().any(|l| l.starts_with("SetCompressor lzma")));
         assert!(!nsi.contains("SetCompressor /SOLID"));

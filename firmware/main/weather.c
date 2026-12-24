@@ -63,6 +63,15 @@ static int minutes_of(const char *s)
     return h >= 0 && h < 24 && m >= 0 && m < 60 ? h * 60 + m : -1;
 }
 
+// "2026-11-28" -> 20261128; 0 for anything else (a day that doesn't exist included).
+static int date_of(const char *s)
+{
+    if (!s || strnlen(s, 10) < 10 || s[4] != '-' || s[7] != '-') return 0;
+    int y = digits(s, 4), m = digits(s + 5, 2), d = digits(s + 8, 2);
+    if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+    return y * 10000 + m * 100 + d;
+}
+
 // "2026-11-28" -> 6 (Saturday), 0 = Sunday; -1 for anything else.
 static int weekday_of(const char *s)
 {
@@ -103,6 +112,7 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
     out->sunrise = minutes_of(string_at(daily, "sunrise", 0));
     out->sunset = minutes_of(string_at(daily, "sunset", 0));
     out->sunrise_next = minutes_of(string_at(daily, "sunrise", 1));
+    out->date = date_of(string_at(daily, "time", 0));
     out->updated = minutes_of(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(current, "time")));
 
     // The hourly list starts at this hour; every HOUR_STEP-th, up to the first gap.
@@ -113,6 +123,7 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
         int code = code_at(hourly, "weather_code", i);
         if (at < 0 || t <= UI_WX_NONE / 2) break;
         ui_weather_hour_t *h = &out->hours[out->n_hours++];
+        h->date = date_of(string_at(hourly, "time", i));
         h->hour = (int8_t)(at / 60);
         h->temp = t;
         h->code = code;
@@ -127,6 +138,11 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
         if (hi <= UI_WX_NONE / 2 || lo <= UI_WX_NONE / 2) break;
         ui_weather_day_t *d = &out->days[out->n_days++];
         d->wday = (int8_t)weekday_of(string_at(daily, "time", i));
+        d->date = date_of(string_at(daily, "time", i));
+        d->uv = number_at(daily, "uv_index_max", i, -1);
+        d->rain_mm = number_at(daily, "precipitation_sum", i, -1);
+        d->sunrise = minutes_of(string_at(daily, "sunrise", i));
+        d->sunset = minutes_of(string_at(daily, "sunset", i));
         d->high = hi;
         d->low = lo;
         d->code = code;

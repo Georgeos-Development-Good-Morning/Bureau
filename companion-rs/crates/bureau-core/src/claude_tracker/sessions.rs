@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::{
     ALERT_FRESH_S, DONE_TTL_S, FUTURE_SLACK_S, IDLE_MAX_AGE_S, MAX_ALERTS, MAX_PER_TICK,
-    MAX_SPOOL_FILES, MAX_TRACKED, PRUNE_EVERY_S, Tracker,
+    MAX_SPOOL_FILES, MAX_TRACKED, PRUNE_EVERY_S, SILENT_MAX_AGE_S, Tracker,
 };
 use crate::actions::ActionError;
 use crate::claude::{
@@ -318,7 +318,7 @@ impl Tracker {
                 }
                 IDLE_MAX_AGE_S
             } else {
-                MAX_AGE_S
+                SILENT_MAX_AGE_S
             };
             !(now - s.last > max_age
                 || (s.state == Some(State::Done) && now - s.since > DONE_TTL_S))
@@ -586,7 +586,7 @@ mod tests {
         t.expire(T0 + DONE_TTL_S + 1.0);
         assert!(t.sessions.is_empty());
         t.apply(&ev("UserPromptSubmit", T0, |_| {}));
-        t.expire(T0 + MAX_AGE_S + 1.0);
+        t.expire(T0 + SILENT_MAX_AGE_S + 1.0);
         assert!(t.sessions.is_empty());
     }
 
@@ -597,7 +597,7 @@ mod tests {
         t.apply(&ev("Notification", T0 + 60.0, |e| {
             e.notification_type = Some("idle_prompt".into())
         }));
-        let late = T0 + 60.0 + MAX_AGE_S + 1.0;
+        let late = T0 + 60.0 + SILENT_MAX_AGE_S + 1.0;
         t.expire(late);
         assert_eq!(rows(&t, late)[0]["state"], "input");
         t.expire(T0 + 60.0 + IDLE_MAX_AGE_S + 1.0);
@@ -644,7 +644,7 @@ mod tests {
             "00000000000000000003-wrong.json",
             r#"{"v":1,"ts":1,"event":"rm -rf"}"#.into(),
         );
-        for (name, ts) in [("4-old", T0 - 31.0 * 60.0), ("5-future", T0 + 3600.0)] {
+        for (name, ts) in [("4-old", T0 - MAX_AGE_S - 60.0), ("5-future", T0 + 3600.0)] {
             put(
                 &format!("0000000000000000000{name}.json"),
                 json!({"v": 1, "ts": ts, "event": "UserPromptSubmit", "session": "cccccccc"})

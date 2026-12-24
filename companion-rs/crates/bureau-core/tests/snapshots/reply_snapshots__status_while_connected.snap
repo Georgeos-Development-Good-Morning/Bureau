@@ -6,6 +6,13 @@ expression: status(i)
   "version": "0.3.0",
   "state": "running",
   "detail": "",
+  "standing": {
+    "label": "Connected",
+    "severity": "good",
+    "sentence": "Connected to your board.",
+    "todo": null
+  },
+  "command": "bureau",
   "paired": true,
   "board_host": "bureau.local",
   "board_firmware": "0.2.8029",
@@ -15,18 +22,21 @@ expression: status(i)
   "feeds": [
     {
       "name": "media",
+      "label": "Music",
       "last_ok_age_s": 0,
       "error": null,
       "detail": "Playing"
     },
     {
       "name": "github",
+      "label": "GitHub",
       "last_ok_age_s": null,
       "error": "rate limited (next try in 60 s)",
       "detail": null
     },
     {
       "name": "lights",
+      "label": "Lights",
       "last_ok_age_s": 12,
       "error": null,
       "detail": "1 found, 1 unreachable"

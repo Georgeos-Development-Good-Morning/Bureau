@@ -97,15 +97,6 @@ pub trait ShortcutRunner: Send + Sync + 'static {
     fn run_command(&self, line: &str) -> Result<(), ActionError>;
     fn lock(&self) -> Result<(), ActionError>;
 
-    /// Whether the microphone is muted; None when there is none, or this OS can't say.
-    fn mic_muted(&self) -> Option<bool> {
-        None
-    }
-    /// Mutes the microphone, or unmutes it when it is muted.
-    fn toggle_mic(&self) -> Result<(), ActionError> {
-        Err(ActionError::new("not supported"))
-    }
-
     fn run(&self, s: &Shortcut) -> Result<(), ActionError> {
         // The target can hold a token (a URL with a key, a command line): never logged here.
         tracing::info!(
@@ -122,8 +113,8 @@ pub trait ShortcutRunner: Send + Sync + 'static {
             ShortcutKind::Command => self.run_command(plain(&s.target)?),
             ShortcutKind::App => self.open_app(plain(&s.target)?),
             ShortcutKind::Lock => self.lock(),
-            ShortcutKind::Mic => self.toggle_mic(),
-            ShortcutKind::Unknown => Err(ActionError::new("not supported")),
+            // the microphone is not a runner's: it has its own door (`mic.rs`)
+            ShortcutKind::Mic | ShortcutKind::Unknown => Err(ActionError::new("not supported")),
         }
     }
 }

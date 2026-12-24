@@ -251,12 +251,33 @@ static const ui_gh_repo_t *selected(void)
 
 static void refresh_view(void);
 
+// A tile opens the repository, and a row the pull request, it showed when the finger went down: a
+// `github` message can put another there before it lifts.
+static char s_held[UI_ACT_ID_LEN];
+
+static void tile_down_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_held[0] = 0;
+    if (i < g_ui.github.n_repos) snprintf(s_held, sizeof(s_held), "%s", g_ui.github.repos[i].id);
+}
+
+static void pr_down_cb(lv_event_t *e)
+{
+    const ui_gh_repo_t *r = selected();
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_held[0] = 0;
+    if (r && i < r->n_prs) snprintf(s_held, sizeof(s_held), "%s", r->prs[i].id);
+}
+
 static void tile_cb(lv_event_t *e)
 {
+    (void)e;
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;  // a swipe across the tiles is not a tap
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i < 0 || i >= g_ui.github.n_repos) return;
+    int i = 0;
+    while (i < g_ui.github.n_repos && strcmp(g_ui.github.repos[i].id, s_held) != 0) i++;
+    if (!s_held[0] || i >= g_ui.github.n_repos) return;
     snprintf(s_sel, sizeof(s_sel), "%s", g_ui.github.repos[i].id);
     s_view = VIEW_REPO;
     refresh_view();
@@ -274,11 +295,13 @@ static bool back(void)
 // action ledger matches its answer (a toast) by id, and gives up after its wait (no toast).
 static void pr_cb(lv_event_t *e)
 {
+    (void)e;
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
     const ui_gh_repo_t *r = selected();
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (!r || i < 0 || i >= r->n_prs) return;
+    int i = 0;
+    while (r && i < r->n_prs && strcmp(r->prs[i].id, s_held) != 0) i++;
+    if (!r || !s_held[0] || i >= r->n_prs) return;
     char id[UI_ACT_ID_LEN];
     snprintf(id, sizeof(id), "pr:%s", r->prs[i].id);
     if (ui_actions_send(UI_ACT_GITHUB, id)->state == ACT_UNSENT) {  // nothing goes out with the computer away
@@ -530,7 +553,8 @@ static void views_build(lv_obj_t *body)
         lv_obj_set_pos(c, (i % 3) * (TILE_W + UI_GAP), STRIP_H + UI_GAP + (i / 3) * (TILE_H + UI_GAP));
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
         ui_press_style(c, TK.surface, TK.press);
-        lv_obj_add_event_cb(c, tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(c, tile_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(c, tile_cb, LV_EVENT_CLICKED, NULL);
         int w = TILE_W - 2 * UI_PAD_CARD;
         s_tile[i].name = ui_label(c, FT.heading, TK.text, "");
         ui_one_line(s_tile[i].name, w);
@@ -576,7 +600,8 @@ static void views_build(lv_obj_t *body)
         lv_obj_set_style_radius(row, UI_R_CHIP, 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         ui_press_style(row, TK.surface2, TK.press);
-        lv_obj_add_event_cb(row, pr_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(row, pr_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(row, pr_cb, LV_EVENT_CLICKED, NULL);
         ui_chip_make(&s_pr[i].chip, row, -1);
         lv_obj_align(s_pr[i].chip.obj, LV_ALIGN_RIGHT_MID, -10, 0);
         s_pr[i].title = ui_label(row, FT.body, TK.text, "");

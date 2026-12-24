@@ -7,7 +7,7 @@
 #   scripts/docker.sh host-tests        firmware host tests + the Rust TLS handshakes (CI: firmware-host-tests)
 #   scripts/docker.sh sim [ARGS]        build the simulator, then sweep.sh ARGS (e.g. --only REGEX, --bless)
 #   scripts/docker.sh ui                CI's ui job: ASan build, preview image, ASan sweep, render sweep
-#   scripts/docker.sh companion         cargo fmt --check, clippy -D warnings, test (Linux) in companion-rs
+#   scripts/docker.sh companion         cargo fmt --check (the tray app too), clippy -D warnings, test (Linux) in companion-rs
 #   scripts/docker.sh firmware          idf.py build size in CI's pinned ESP-IDF 6.1.1 image (firmware/build-docker)
 #   scripts/docker.sh firmware-signed   the signed-update profile, built unsigned (firmware/build-docker-signed)
 #   scripts/docker.sh ci                host-tests, ui, companion, firmware: what CI runs on Linux
@@ -78,7 +78,8 @@ dev_image() {
 # .gitignore names, so the volume's build dirs survive), runs there, then copies its outputs back.
 # One volume per checkout, so worktrees don't share one.
 WORK_VOLUME="bureau-work-$(printf '%s' "$HOST_ROOT" | sha256sum | cut -c1-12)"
-SYNC_IN='rsync -a --delete --exclude=/.git/ --filter=":- .gitignore" /src/ /work/'
+# (app/dist is tracked: companion-rs/app/.gitignore takes it back from the top dist/ rule, which rsync can't read.)
+SYNC_IN='rsync -a --delete --exclude=/.git/ --include=/companion-rs/app/dist/ --filter=":- .gitignore" /src/ /work/'
 
 # Runs a bash script in the dev image, in /work after the copy in; /src is the repository.
 dev() {
@@ -128,7 +129,7 @@ idf_out() {
 
 # Copies the simulator's outputs back: the sweep's images and logs, and renders*.sha256 (changed
 # only by --bless).
-SIM_OUT='rsync -a --delete firmware/sim/build/sweep/ /src/firmware/sim/build/sweep/
+SIM_OUT='mkdir -p /src/firmware/sim/build/sweep; rsync -a --delete firmware/sim/build/sweep/ /src/firmware/sim/build/sweep/
          for s in firmware/sim/renders*.sha256; do cmp -s "$s" "/src/$s" || cp "$s" "/src/$s"; done'
 
 # --- Commands ---------------------------------------------------------------------------------
@@ -152,8 +153,9 @@ ui() {
 companion() {
   dev 'cd companion-rs
        cargo fmt --all --check
-       cargo clippy --workspace --all-targets -- -D warnings
-       cargo test --workspace'
+       cargo fmt --all --check --manifest-path app/Cargo.toml
+       cargo clippy --locked --workspace --all-targets -- -D warnings
+       cargo test --locked --workspace'
 }
 
 firmware() {
@@ -173,10 +175,13 @@ firmware_signed() {
 }
 
 ci() {
-  local failed=()
+  local failed=() rc
   for step in host_tests ui companion firmware; do
     echo "=== $step ==="
-    "$step" || failed+=("$step")
+    # Its own shell, not `"$step" || ...`: there `set -e` is off inside the step, which then goes
+    # on past a failing build and answers for its last command only.
+    set +e; (set -e; "$step"); rc=$?; set -e
+    [ "$rc" = 0 ] || failed+=("$step")
   done
   if [ "${#failed[@]}" -gt 0 ]; then echo "failed: ${failed[*]}" >&2; exit 1; fi
   echo "all passed: host-tests ui companion firmware"

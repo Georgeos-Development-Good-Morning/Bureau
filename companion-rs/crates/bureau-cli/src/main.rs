@@ -169,10 +169,67 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// `claude-setup` and `omp-setup`, answered before config.toml is read: they need nothing of it, and
+/// the uninstaller must be able to take the hooks out whatever state it is in.
+fn agent_setup(cli: &Cli, dir: &std::path::Path) -> Option<std::process::ExitCode> {
+    Some(match cli.command.as_ref()? {
+        Command::ClaudeSetup {
+            write,
+            remove,
+            settings,
+        } => {
+            let path = settings.as_deref().map_or_else(
+                bureau_cli::claude_setup::settings_path,
+                bureau_cli::omp_setup::expand_home,
+            );
+            let (hook_cmd, status_cmd) = bureau_cli::claude_setup::current_commands();
+            let spool = bureau_core::claude::spool_dir(dir);
+            exit_code(bureau_cli::claude_setup::run(
+                &bureau_cli::claude_setup::Run {
+                    write: *write,
+                    undo: *remove,
+                    path: &path,
+                    spool: &spool,
+                    omp: bureau_cli::omp_setup::is_installed(
+                        &bureau_cli::omp_setup::extensions_dir(),
+                    ),
+                    now: board_info::unix_now(),
+                    hook_cmd: &hook_cmd,
+                    status_cmd: &status_cmd,
+                    windows: cfg!(windows),
+                },
+                &mut console::Stdio,
+            ))
+        }
+        Command::OmpSetup { write, remove } => {
+            let exe = match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(e) => {
+                    eprintln!("can't tell where this program is, so can't write its path: {e}");
+                    return Some(std::process::ExitCode::FAILURE);
+                }
+            };
+            exit_code(bureau_cli::omp_setup::run(
+                *write,
+                *remove,
+                &bureau_cli::omp_setup::extensions_dir(),
+                &bureau_core::claude::spool_dir(dir),
+                bureau_cli::claude_setup::reports(&bureau_cli::claude_setup::settings_path()),
+                &bureau_cli::claude_setup::hook_program(&exe),
+                &mut console::Stdio,
+            ))
+        }
+        _ => return None,
+    })
+}
+
 async fn real_main() -> std::process::ExitCode {
     bureau_core::logging::init_logging();
     let cli = Cli::parse();
     let dir = config_dir();
+    if let Some(code) = agent_setup(&cli, &dir) {
+        return code;
+    }
     let cfg = match config::load(&dir) {
         Ok(c) => c,
         Err(e) => {
@@ -214,51 +271,8 @@ async fn real_main() -> std::process::ExitCode {
         }) => update_command(board, &file, force, !no_verify).await,
         Some(Command::Screenshot { out }) => debug_command(&board, Debug::Screenshot(out)).await,
         Some(Command::Perf { json }) => debug_command(&board, Debug::Perf(json)).await,
-        Some(Command::ClaudeSetup {
-            write,
-            remove,
-            settings,
-        }) => {
-            let path = settings.as_deref().map_or_else(
-                bureau_cli::claude_setup::settings_path,
-                bureau_cli::omp_setup::expand_home,
-            );
-            let (hook_cmd, status_cmd) = bureau_cli::claude_setup::current_commands();
-            let spool = bureau_core::claude::spool_dir(&dir);
-            exit_code(bureau_cli::claude_setup::run(
-                &bureau_cli::claude_setup::Run {
-                    write,
-                    undo: remove,
-                    path: &path,
-                    spool: &spool,
-                    omp: bureau_cli::omp_setup::is_installed(
-                        &bureau_cli::omp_setup::extensions_dir(),
-                    ),
-                    now: board_info::unix_now(),
-                    hook_cmd: &hook_cmd,
-                    status_cmd: &status_cmd,
-                    windows: cfg!(windows),
-                },
-                &mut console::Stdio,
-            ))
-        }
-        Some(Command::OmpSetup { write, remove }) => {
-            let exe = match std::env::current_exe() {
-                Ok(exe) => exe,
-                Err(e) => {
-                    eprintln!("can't tell where this program is, so can't write its path: {e}");
-                    return std::process::ExitCode::FAILURE;
-                }
-            };
-            exit_code(bureau_cli::omp_setup::run(
-                write,
-                remove,
-                &bureau_cli::omp_setup::extensions_dir(),
-                &bureau_core::claude::spool_dir(&dir),
-                bureau_cli::claude_setup::reports(&bureau_cli::claude_setup::settings_path()),
-                &bureau_cli::claude_setup::hook_program(&exe),
-                &mut console::Stdio,
-            ))
+        Some(Command::ClaudeSetup { .. } | Command::OmpSetup { .. }) => {
+            unreachable!("answered by agent_setup")
         }
         Some(Command::Init) => exit_code(bureau_cli::init::run(&dir, &mut console::Stdio)),
         Some(Command::TransitFind { place, radius }) => {
@@ -437,7 +451,7 @@ async fn update_command(
         computer: &computer,
         version: env!("CARGO_PKG_VERSION"),
         poll: firmware::UpdateParams::POLL,
-        verify_within: firmware::UpdateParams::VERIFY_WITHIN,
+        limits: bureau_core::update_fate::Limits::default(),
         verify_every: firmware::UpdateParams::VERIFY_EVERY,
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -557,6 +571,9 @@ mod tests {
             "`bureau-cli ",
             "run bureau-cli ",
             "run: bureau ",
+            // How the texts say them: through `command::run` (Rust), `cli` (the window).
+            "command::run(\"",
+            "cli(\"",
         ];
         runs.iter()
             .flat_map(|run| text.split(run).skip(1))

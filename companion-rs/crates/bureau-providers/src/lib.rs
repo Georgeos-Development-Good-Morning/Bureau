@@ -19,6 +19,7 @@ pub mod lane;
 pub mod launch;
 pub mod lenient;
 pub mod light_reading;
+pub mod light_state;
 pub mod lights;
 pub mod localtime;
 pub mod lyrics;
@@ -99,6 +100,18 @@ pub fn system_display() -> Option<std::sync::Arc<dyn display::Display>> {
     #[cfg(windows)]
     {
         Some(std::sync::Arc::new(windows::display::WindowsDisplay))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// This OS's default microphones (M1: Windows).
+pub fn system_mics() -> Option<std::sync::Arc<dyn mic::Microphones>> {
+    #[cfg(windows)]
+    {
+        Some(std::sync::Arc::new(windows::volume::WindowsMics))
     }
     #[cfg(not(windows))]
     {

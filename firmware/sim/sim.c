@@ -47,21 +47,27 @@ bool settings_save(const settings_t*s){ printf("settings saved (brightness %d, n
 #include "ui_internal.h"  // ui_settings_rail_y(), ui_selftest_open(), ui_focus_start()
 extern int sim_backlight_pct(void);
 // BUREAU_DATE / BUREAU_DAYS / BUREAU_CLOCK: the program's own time() wins over the C library's.
+static int sim_day_shift;  // BUREAU_SEQ `nextday`: midnight passes while the page is open
 time_t time(time_t*t){
   struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
   const char*c=getenv("BUREAU_CLOCK"),*dt=getenv("BUREAU_DATE"); int h,m,y,mo,d;
   if(dt && sscanf(dt,"%d-%d-%d",&y,&mo,&d)==3){  // that calendar day, at the real time of day
     struct tm tm; localtime_r(&now,&tm); tm.tm_year=y-1900; tm.tm_mon=mo-1; tm.tm_mday=d; tm.tm_isdst=-1; now=mktime(&tm); }
   if(getenv("BUREAU_DAYS")) now+=(time_t)atoi(getenv("BUREAU_DAYS"))*86400;  // another day (Home's greetings)
+  now+=(time_t)sim_day_shift*86400;
   if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; tm.tm_isdst=-1; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
+// The local date as yyyymmdd, `days` after tm (the simulated forecast is dated like the real one).
+static int ymd_plus(const struct tm*tm,int days){ struct tm t=*tm; t.tm_mday+=days; t.tm_isdst=-1; mktime(&t); return (t.tm_year+1900)*10000+(t.tm_mon+1)*100+t.tm_mday; }
 static int count_objs(lv_obj_t*o){ int n=1; for(uint32_t i=0;i<lv_obj_get_child_count(o);i++) n+=count_objs(lv_obj_get_child(o,i)); return n; }
 static uint32_t fb[800*480];
 static uint32_t ms;
 static uint32_t tick(void){return ms;}
 static bool online=true;
 bool hub_session_online(void){return online;}
+uint32_t hub_session_number(void){return 1;}
+void hub_session_dropped(uint32_t s){(void)s;}
 void hub_session_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
 void hub_session_set_screen(bool on){(void)on;}
 void hub_server_revalidate(void){printf("revalidate\n");}
@@ -161,18 +167,24 @@ int main(int argc,char**argv){
     .feels=-9.6,.humidity=86,.wind_kmh=23,.wind_dir=300,.uv=1.2,.rain_mm=4.6,.rain_pct=80,
     .sunrise=7*60+10,.sunset=16*60+13,.sunrise_next=7*60+11,.n_hours=UI_WX_HOURS,.n_days=UI_WX_DAYS};
   { time_t now=time(NULL); struct tm tm; localtime_r(&now,&tm);
+    wx.date=ymd_plus(&tm,0);
     int mins=tm.tm_hour*60+tm.tm_min; wx.updated=mins>=5?mins-5:0;
     static const int hc[UI_WX_HOURS]={73,73,71,3,2,1,0,61}, hr[UI_WX_HOURS]={80,70,40,10,0,0,5,55};
     for(int i=0;i<UI_WX_HOURS;i++){ int h=(tm.tm_hour+3*i)%24;
-      wx.hours[i]=(ui_weather_hour_t){.hour=h,.rain_pct=hr[i],.is_day=h>=7&&h<16,.code=hc[i],.temp=-3.4f+(i<4?i:7-i)*1.6f}; }
+      wx.hours[i]=(ui_weather_hour_t){.date=ymd_plus(&tm,(tm.tm_hour+3*i)/24),.hour=h,.rain_pct=hr[i],.is_day=h>=7&&h<16,.code=hc[i],.temp=-3.4f+(i<4?i:7-i)*1.6f}; }
     static const int dc[UI_WX_DAYS]={73,3,2,61,95,0,45}, dr[UI_WX_DAYS]={80,5,0,65,90,0,20};
     static const float dh[UI_WX_DAYS]={1.2f,-2,0.5f,4,6.5f,-1,2}, dl[UI_WX_DAYS]={-6.8f,-9,-7.5f,-1,2,-8,-4};
-    for(int i=0;i<UI_WX_DAYS;i++) wx.days[i]=(ui_weather_day_t){.wday=(tm.tm_wday+i)%7,.rain_pct=dr[i],.code=dc[i],.high=dh[i],.low=dl[i]};
+    for(int i=0;i<UI_WX_DAYS;i++) wx.days[i]=(ui_weather_day_t){.date=ymd_plus(&tm,i),.uv=-1,.rain_mm=-1,.sunrise=-1,.sunset=-1,.wday=(tm.tm_wday+i)%7,.rain_pct=dr[i],.code=dc[i],.high=dh[i],.low=dl[i]};
     if(!strcmp(wxd,"extreme")){
       wx.temp=46.4f; wx.high=48.9f; wx.low=-38.6f; wx.code=95; wx.is_day=true; wx.feels=52.3f; wx.humidity=100;
       wx.wind_kmh=128; wx.wind_dir=45; wx.uv=12.4f; wx.rain_mm=85.3f; wx.rain_pct=100;
       for(int i=0;i<UI_WX_HOURS;i++){ wx.hours[i].temp=i%2?-38.6f:46.4f; wx.hours[i].code=95; wx.hours[i].rain_pct=100; }
       for(int i=0;i<UI_WX_DAYS;i++){ wx.days[i].high=48.9f; wx.days[i].low=-38.6f; wx.days[i].code=95; wx.days[i].rain_pct=100; }
+    }
+    if(!strcmp(wxd,"yesterday")){  // fetched yesterday: the clock is past midnight, so today is the second day
+      wx.date=ymd_plus(&tm,-1);
+      for(int i=0;i<UI_WX_HOURS;i++) wx.hours[i].date=ymd_plus(&tm,(tm.tm_hour+3*i)/24-1);
+      for(int i=0;i<UI_WX_DAYS;i++){ wx.days[i].date=ymd_plus(&tm,i-1); wx.days[i].wday=(tm.tm_wday+i+6)%7; }
     }
     if(!strcmp(wxd,"current")){
       wx.code=-1; wx.high=wx.low=UI_WX_NONE;  // what weather_parse() makes of an answer with only the temperature
@@ -195,6 +207,7 @@ int main(int argc,char**argv){
     s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
       .vram_used_mb=24576,.vram_total_mb=24576,.net_down_kbps=9999000,.net_up_kbps=0,.disk_used_gb=0,.disk_total_gb=953.8};
   }
+  if(getenv("BUREAU_DISK")) s.disk_used_gb=(float)atof(getenv("BUREAU_DISK"));  // GB used of the 953.8 GB disk
   if(getenv("BUREAU_ACCENT")){ unsigned long a=strtoul(getenv("BUREAU_ACCENT"),NULL,16)&0xFFFFFF; char hex[8]; snprintf(hex,sizeof hex,"#%06lX",a);
     if(a) fx_set(md,"accent",cJSON_CreateString(hex)); else cJSON_DeleteItemFromObjectCaseSensitive(md,"accent"); }
   if(getenv("BUREAU_SHUFFLE")) fx_set(md,"shuffle",cJSON_CreateBool(atoi(getenv("BUREAU_SHUFFLE"))!=0));
@@ -218,8 +231,8 @@ int main(int argc,char**argv){
     strcpy(cd[0].title,"Quarterly business review with the whole regional team"); cd[0].days=0;
     strcpy(cd[1].title,"Rendez-vous chez l'ostéopathe et la kinésithérapeute"); cd[1].days=0;
     strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
-  for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
-  if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; }
+  for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; cd[i].year=tm.tm_year+1900; }
+  if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; cd[0].year=cd[2].year=0; }
   // BUREAU_AGENDA=nodate: the first came without its date, the fourth with nothing but its title.
   if(getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"nodate")){ cd[0].month=cd[0].day=cd[3].month=cd[3].day=0; cd[3].days=-1; }
   // BUREAU_SITES=failed: one check itself failed; checkfailed: two; nonechecked: all (protocol/fixtures/uptime).
@@ -274,6 +287,8 @@ int main(int argc,char**argv){
       if(!strcmp(seq,"away")) online=false; else fx_apply(c); }
     cJSON_Delete(c);
   }
+  // BUREAU_UPDATE_BEFORE=1: an update that began and failed before this (its sheet was built, then hidden).
+  if(getenv("BUREAU_UPDATE_BEFORE")){ ui_show_update(10); run(5); ui_show_update(-1); run(5); }
   run(200);
   { int sx,sy; extern int sim_setup_tab(const char*,int*,int*);  // Wi-Fi / pairing screens (sim_net.c)
     if(sim_setup_tab(tabarg,&sx,&sy)){ run(80); if(sx>=0){ tap_x=sx; tap_y=sy; tap_down=true; run(10); tap_down=false; run(60); } } }
@@ -305,6 +320,7 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"aurora")) ui_set_theme(1);
       if(!strcmp(tk,"frost")) ui_set_theme(2);
       if(!strcmp(tk,"off")) online=false;
+      if(!strcmp(tk,"nextday")){ sim_day_shift++; run(110); }  // the clock passes midnight; the 1 s tick notices
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
         ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config",keys); if(mic) fx_once("mic",mic); if(inet) fx_once("internet",inet); fx_once("transit","disruption"); fx_once("github",gh_name());
         fx_apply(lights); ui_set_countdowns(cd,n_cd); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
@@ -355,7 +371,23 @@ int main(int argc,char**argv){
       tap_x=x0; tap_y=y0; tap_down=true; run(5);
       for(int k=1;k<=12;k++){ tap_x=x0+(x1-x0)*k/12; tap_y=y0+(y1-y0)*k/12; run(3); }
       run(10);
+      // BUREAU_DRAG_GONE=N: light N leaves the list while the finger is still down; "session", "pr",
+      // "repo", "shortcut": the first of those does; "apps": the computer offers its numbers and lights only;
+      // "item": the first of the shopping list; "site": the websites are up again.
+      if(getenv("BUREAU_DRAG_GONE")){ const char*g=getenv("BUREAU_DRAG_GONE");
+        if(*g>='0'&&*g<='9'){ cJSON_DeleteItemFromArray(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),atoi(g)); fx_apply(lights); }
+        if(!strcmp(g,"session")){ static ui_claude_t c; c=g_ui.claude; c.n_sessions--; memmove(c.sessions,c.sessions+1,(size_t)c.n_sessions*sizeof c.sessions[0]); ui_set_claude(&c); }
+        if(!strcmp(g,"pr")||!strcmp(g,"repo")){ static ui_github_t gh; gh=g_ui.github;
+          if(*g=='p') for(int i=0;i<gh.n_repos;i++){ ui_gh_repo_t*r=&gh.repos[i]; if(r->n_prs){ r->n_prs--; memmove(r->prs,r->prs+1,(size_t)r->n_prs*sizeof r->prs[0]); } }
+          else { gh.n_repos--; memmove(gh.repos,gh.repos+1,(size_t)gh.n_repos*sizeof gh.repos[0]); }
+          ui_set_github(&gh); }
+        if(!strcmp(g,"shortcut")){ static ui_shortcut_t sc[UI_MAX_SHORTCUTS]; int n=g_ui.n_shortcuts-1; memcpy(sc,g_ui.shortcuts+1,(size_t)n*sizeof sc[0]); ui_set_shortcuts(sc,n); }
+        if(!strcmp(g,"item")){ shopping_remove(shopping_item(0)->id); ui_nav_broadcast(UI_EV_SHOPPING); }
+        if(!strcmp(g,"site")){ static ui_site_t up[UI_MAX_SITES]; int n=g_ui.n_sites; memcpy(up,g_ui.sites,sizeof up); for(int i=0;i<n;i++) { up[i].up=true; up[i].state=UI_SITE_UP; } ui_set_sites(up,n); }
+        if(!strcmp(g,"apps")) ui_set_capabilities(CAP_STATS_CPU|CAP_STATS_RAM|CAP_LIGHTS);
+        run(10); }
       if(getenv("BUREAU_DRAG_UP") && atoi(getenv("BUREAU_DRAG_UP"))){ tap_down=false; run(30); } } }
+  if(getenv("BUREAU_OTHER")){ if(!strcmp(getenv("BUREAU_OTHER"),"late")) run(6000); ui_other_computer(); run(30); }
   if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
   // BUREAU_ASK=plain|older|github shows the "Allow?" question for a firmware update (BUREAU_ASK_WAIT=ms lets time pass).

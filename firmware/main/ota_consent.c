@@ -152,38 +152,33 @@ void oc_dialog_close(oc_dialog_t *d)
 
 void oc_dialog_woke(oc_dialog_t *d, uint32_t now)
 {
-    d->armed_at = now;
-    oc_dialog_cancel_press(d);
+    ui_press_arm(&d->press, now);
 }
 
 bool oc_dialog_allow_counts(const oc_dialog_t *d, uint32_t now, bool screen_asleep)
 {
-    return d->shown && !screen_asleep && (uint32_t)(now - d->armed_at) >= OC_ARM_MS;
+    return d->shown && ui_press_counts(&d->press, now, OC_ARM_MS, screen_asleep);
 }
 
 void oc_dialog_press(oc_dialog_t *d, uint32_t now, bool screen_asleep)
 {
-    d->press_valid = oc_dialog_allow_counts(d, now, screen_asleep);
-    d->release_valid = false;
+    if (d->shown) ui_press_down(&d->press, now, OC_ARM_MS, screen_asleep);
+    else ui_press_cancel(&d->press);
 }
 
 void oc_dialog_release(oc_dialog_t *d)
 {
-    d->release_valid = d->press_valid;
-    d->press_valid = false;
+    ui_press_up(&d->press);
 }
 
 void oc_dialog_cancel_press(oc_dialog_t *d)
 {
-    d->press_valid = false;
-    d->release_valid = false;
+    ui_press_cancel(&d->press);
 }
 
 bool oc_dialog_click(oc_dialog_t *d, bool screen_asleep)
 {
-    bool ok = d->release_valid && d->shown && !screen_asleep;
-    oc_dialog_cancel_press(d);
-    return ok;
+    return ui_press_click(&d->press, screen_asleep) && d->shown;
 }
 
 bool oc_dialog_should_close(const oc_dialog_t *d, bool board_asking)

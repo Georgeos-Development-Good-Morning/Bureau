@@ -108,6 +108,11 @@ void hub_server_recv_deadline(int fd, int64_t deadline_us)
 }
 
 // ---- the session's transport seam (hub_session.h) -------------------------------------------
+bool hub_port_firmware_on_trial(void)
+{
+    return ota_firmware_on_trial();
+}
+
 uint32_t hub_port_now_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -175,20 +180,21 @@ static void send_work(void *arg)
             .len = job->len,
             .final = true,
         };
-        httpd_ws_send_frame_async(job->hd, job->fd, &f);
+        // A frame that failed may be half out: whatever followed it would be read as its rest.
+        bool sent = httpd_ws_send_frame_async(job->hd, job->fd, &f) == ESP_OK;
         // Shutdown wakes the listener without queueing another operation on
         // an IDF session slot that may be recycled before the close runs.
-        if (job->close_after) shutdown_owned(job->fd, job->hd, job->conn_gen);
+        if (!sent || job->close_after) shutdown_owned(job->fd, job->hd, job->conn_gen);
     }
     hub_memzero(job->data, job->len + 1);
     free(job);
 }
 
-void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
+bool hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
 {
-    if (fd < 0) return;
+    if (fd < 0) return false;
     hub_socket_t sock = socket_owner(fd);
-    if (!sock.conn_gen) return;
+    if (!sock.conn_gen) return false;
     bool queued = false;
     send_job_t *job = json ? malloc(sizeof(send_job_t) + len + 1) : NULL;
     if (job) {
@@ -208,6 +214,7 @@ void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool 
     }
     // Out of memory: the message is lost, but a socket meant to close still closes.
     if (!queued && close_after) shutdown_owned(fd, sock.owner, sock.conn_gen);
+    return queued;
 }
 
 void hub_port_close(int fd)

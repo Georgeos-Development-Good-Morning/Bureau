@@ -87,6 +87,13 @@ int main(void)
     CHECK(w.n_days == UI_WX_DAYS);
     CHECK(w.days[0].wday == 6 && w.days[1].wday == 0 && w.days[2].wday == 1 && w.days[6].wday == 5);
     CHECK(w.days[2].code == 63 && w.days[2].rain_pct == 100 && w.days[3].low < -0.69f && w.days[3].low > -0.71f);
+    // Each entry knows its date (the clock picks today by it), and each day its own UV, rain and sun.
+    CHECK(w.date == 20261128 && w.days[0].date == 20261128 && w.days[3].date == 20261201 && w.days[6].date == 20261204);
+    CHECK(w.hours[0].date == 20261128 && w.hours[2].date == 20261128 && w.hours[3].date == 20261129 && w.hours[7].date == 20261129);
+    CHECK(w.days[2].uv > 0.19f && w.days[2].uv < 0.21f && w.days[3].uv > 1.99f && w.days[3].uv < 2.01f);
+    CHECK(w.days[2].rain_mm > 21.1f && w.days[2].rain_mm < 21.2f && w.days[3].rain_mm >= 0 && w.days[3].rain_mm < 0.01f);
+    CHECK(w.days[0].sunrise == 7 * 60 + 10 && w.days[0].sunset == 16 * 60 + 13 && w.days[2].sunrise == 7 * 60 + 12);
+    CHECK(w.days[6].sunset == 16 * 60 + 11);
 
     // Only the current temperature (what the board used to ask for): the rest is unknown, not 0.
     CHECK(parse("{\"current\":{\"temperature_2m\":-12.5}}", &w));
@@ -95,6 +102,7 @@ int main(void)
     CHECK(w.feels <= UI_WX_NONE && w.humidity == -1 && w.wind_kmh < 0 && w.wind_dir == -1);
     CHECK(w.uv < 0 && w.rain_mm < 0 && w.rain_pct == -1);
     CHECK(w.sunrise == -1 && w.sunset == -1 && w.sunrise_next == -1 && w.updated == -1);
+    CHECK(w.date == 0);
 
     // Out of range or the wrong type: clamped or unknown.
     CHECK(parse("{\"current\":{\"temperature_2m\":20,\"relative_humidity_2m\":250,\"wind_direction_10m\":400,"
@@ -120,6 +128,7 @@ int main(void)
                              "\"weather_code\":[0,100,0]}"),
                 &w));
     CHECK(w.n_days == 3 && w.days[1].code == -1 && w.days[0].wday == -1 && w.days[0].rain_pct == -1);
+    CHECK(w.date == 0 && w.days[0].date == 0 && w.days[0].uv < 0 && w.days[0].rain_mm < 0 && w.days[0].sunrise == -1);  // unknown stays unknown
 
     // No current temperature, broken JSON, too deep, nothing at all: not valid.
     CHECK(!parse("{\"current\":{\"weather_code\":3},\"daily\":{\"temperature_2m_max\":[4]}}", &w) && !w.valid);

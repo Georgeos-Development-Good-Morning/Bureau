@@ -1,9 +1,12 @@
 //! `bureau update <bureau.bin>` and `bureau check-update`.
 //!
 //! `update` sends the image the person chose, and only after the board's own "Allow?" has been
-//! tapped. It never decides anything for the board: the board's bootloader rolls back to the
-//! old firmware by itself if the new one can't get onto Wi-Fi within 30 s. After the
-//! board restarts it is asked which firmware it runs, so "installed" and "rolled back" don't look the same.
+//! tapped. It never decides anything for the board: the new firmware starts on trial, and is kept
+//! once it has run for 30 s on Wi-Fi with its screen working; until then any restart brings the
+//! old one back, and without Wi-Fi it stays on trial until the board is restarted. So after the
+//! install the board is asked, again and again, which firmware runs and whether it is kept, until
+//! `update_fate` can say what became of the update: only "kept" (or the new firmware on a board
+//! that doesn't say) is a success.
 //!
 //! These commands flash a real board. They are never run by a test against real hardware: tests
 //! use a fake board in this process (bureau-core's `testing::dual_board`) or the mock board
@@ -17,10 +20,10 @@ use bureau_core::board_info;
 use bureau_core::config::Config;
 use bureau_core::link::BoardLink;
 use bureau_core::ota::{
-    self, AskParams, Asked, ImageProblem, Upload, ask_board, board_firmware, check_image,
-    image_version, is_signed, post_image, sha256_hex,
+    self, AskParams, Asked, ImageProblem, Upload, ask_board, check_image, image_version, is_signed,
+    look_at_board, post_image, sha256_hex,
 };
-use bureau_core::text::printable;
+use bureau_core::update_fate::{Fate, Following, Limits, Sighting, Why};
 use bureau_core::updates::{self, Settings};
 use bureau_core::web::Web;
 
@@ -38,61 +41,98 @@ pub struct UpdateParams<'a> {
     /// This companion's version, for the sign-in that verifies.
     pub version: &'a str,
     pub poll: Duration,
-    pub verify_within: Duration,
+    /// How long to ask what became of the update (`update_fate`), and when a board that is still
+    /// the old one has surely restarted.
+    pub limits: Limits,
     pub verify_every: Duration,
 }
 
 impl UpdateParams<'_> {
     pub const POLL: Duration = ota::POLL;
-    /// The board restarts, may roll back after 30 s, and restarts again: look for a minute and a half.
-    pub const VERIFY_WITHIN: Duration = Duration::from_secs(90);
     pub const VERIFY_EVERY: Duration = Duration::from_secs(3);
 }
+
+/// One look at the board may take this long.
+const LOOK_WITHIN: Duration = Duration::from_secs(8);
 
 fn percent(sent: usize, total: usize) -> usize {
     (sent * 100).checked_div(total).unwrap_or(100)
 }
 
-/// Waits for the board to say it runs `expected`. `Ok(true)`: it does (or it came back and
-/// doesn't say, which is told); `Ok(false)`: it came back on something else.
-async fn confirm(p: &UpdateParams<'_>, expected: &str, con: &mut dyn Console) -> bool {
+/// Asks the board what became of the install of `expected` until it is decided (see `update_fate`)
+/// and says it. The fate: decided, or `Unknown` once the time is up.
+async fn follow(
+    p: &UpdateParams<'_>,
+    expected: &str,
+    before: Option<&str>,
+    con: &mut dyn Console,
+) -> Fate {
     con.say("waiting for the board to restart...");
-    let deadline = tokio::time::Instant::now() + p.verify_within;
-    let mut last: Option<String> = None;
+    let began = tokio::time::Instant::now();
+    let mut following = Following::new(expected, before, p.limits);
+    let mut told = Fate::Restarting;
     loop {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match board_firmware(&p.link, p.version, p.computer, left, p.verify_every).await {
-            Ok(Some(fw)) if fw == expected => {
-                con.say(&format!("the board is back on firmware {fw}."));
-                return true;
-            }
-            Ok(Some(fw)) => last = Some(fw),
-            Ok(None) => {
-                con.say("the board is back (it didn't say which firmware it runs).");
-                return true;
-            }
-            // The deadline cuts the attempt in flight; where it lands is luck. Once the
-            // board has been seen running something, that sighting decides the outcome.
-            Err(_) if last.is_some() => break,
-            Err(e) => {
-                con.say(&format!(
-                    "couldn't confirm the new firmware: {}. Check the board's screen.",
-                    printable(&e, 120)
-                ));
-                return true;
-            }
+        let left = p.limits.decide_within.saturating_sub(began.elapsed());
+        let sighting = look_at_board(&p.link, p.version, p.computer, left.min(LOOK_WITHIN)).await;
+        // A look cut short by the end of the time is no news of the board: it never had its time.
+        if !(sighting == Sighting::Absent && began.elapsed() >= p.limits.decide_within) {
+            following.see(began.elapsed(), sighting);
         }
-        if tokio::time::Instant::now() + p.verify_every >= deadline {
-            break;
+        let fate = following.fate(began.elapsed());
+        if fate != told && fate != Fate::Restarting {
+            con.say(&describe(&fate, expected, p.limits.decide_within));
+            told = fate.clone();
+        }
+        if fate.decided() {
+            return fate;
         }
         tokio::time::sleep(p.verify_every).await;
     }
-    let seen = last.unwrap_or_default();
-    con.say(&format!(
-        "the board runs {seen}, not {expected}: the new firmware did not stay. If it couldn't get onto Wi-Fi the board \
-goes back to the old one by itself; check its screen."
-    ));
-    false
+}
+
+/// What the person reads of a fate.
+fn describe(fate: &Fate, expected: &str, waited: Duration) -> String {
+    let go_back = "Unplug the board and plug it in again to go back to the old firmware.";
+    match fate {
+        Fate::Restarting => "the board is restarting...".into(),
+        Fate::OnTrial => format!(
+            "the board runs {expected} on trial: it is kept once it has run for 30 s on Wi-Fi. Asking again..."
+        ),
+        Fate::Kept => format!("the board runs firmware {expected} and has kept it."),
+        Fate::InstalledUntold => format!(
+            "the board is back on firmware {expected} (this firmware doesn't say whether it is kept)."
+        ),
+        Fate::GoneBack(seen) => format!(
+            "the board runs {}, not {expected}: the new firmware did not stay and the board went back to the old one. Check its screen.",
+            bureau_core::text::printable(seen, 40)
+        ),
+        Fate::Unknown(why) => {
+            let what = match why {
+                Why::NoAnswer => format!(
+                    "the board didn't come back within {} s. If the new firmware can't get onto Wi-Fi it stays on trial, out of reach, until the board is restarted. {go_back}",
+                    waited.as_secs()
+                ),
+                Why::Mute => format!(
+                    "the board answered but never said which firmware it runs (another companion has it?). Check its screen, or run the command again when it is free; {go_back}"
+                ),
+                Why::StillOnTrial => format!(
+                    "the new firmware was still on trial after {} s: it has not been kept. Without Wi-Fi it stays on trial until the board is restarted. {go_back}",
+                    waited.as_secs()
+                ),
+                Why::SameVersion => format!(
+                    "the board already ran {expected}, so a board that did not take this image looks the same, and the trial that tells them apart was not seen to end. Check the screen; to be sure, restart the board and look at it. {go_back}"
+                ),
+                Why::NotSeenBefore => format!(
+                    "the board couldn't be asked which firmware it ran before. If that was {expected} too, a board that went back to it looks the same, and the trial that tells them apart was not seen to end. Check the screen; to be sure, restart the board and look at it. {go_back}"
+                ),
+                Why::NoRestart => {
+                    "the board still runs the old firmware and was not seen restarting. Check its screen."
+                        .to_string()
+                }
+            };
+            format!("couldn't tell what became of the update: {what}")
+        }
+    }
 }
 
 enum ReadProblem {
@@ -166,6 +206,15 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
         source: String::new(),
         sha256: Some(sha256_hex(&image)),
     };
+    // The version it runs now: an install of that same version can't be told from a board that
+    // did not take it (`update_fate`).
+    let before = match (p.verify, &version) {
+        (true, Some(_)) => match look_at_board(&p.link, p.version, p.computer, LOOK_WITHIN).await {
+            Sighting::Running { firmware, .. } => Some(firmware),
+            _ => None,
+        },
+        _ => None,
+    };
     // Said from inside the callback: the person must read it while the board is waiting for
     // the tap, not after it is over.
     let asked = {
@@ -226,7 +275,10 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
             con.say(&text);
             match (p.verify, version) {
                 (true, Some(expected)) => {
-                    if confirm(p, &expected, con).await {
+                    if follow(p, &expected, before.as_deref(), con)
+                        .await
+                        .is_success()
+                    {
                         0
                     } else {
                         1
@@ -324,7 +376,10 @@ mod tests {
             computer: "LAPTOP",
             version: "0.3.0",
             poll: Duration::from_millis(10),
-            verify_within: Duration::from_secs(5),
+            limits: Limits {
+                decide_within: Duration::from_secs(5),
+                restart_within: Duration::from_secs(5),
+            },
             verify_every: Duration::from_millis(50),
         }
     }
@@ -412,7 +467,7 @@ mod tests {
             "sending 293 KB to 127.0.0.1; the screen shows progress...",
             "ok, restarting",
             "waiting for the board to restart...",
-            "the board is back on firmware 0.3.18.",
+            "the board is back on firmware 0.3.18 (this firmware doesn't say whether it is kept).",
         ] {
             assert!(out.contains(want), "{want:?} not in\n{out}");
         }
@@ -454,14 +509,242 @@ mod tests {
         let f = fx(&image("0.3.18", 5000));
         let (server, _) = board(0, "0.3.17").await; // comes back on the old firmware
         let mut p = params(&f, server.port, true);
-        // Long enough for one whole attempt on a loaded machine: an attempt now ends at the deadline.
-        p.verify_within = Duration::from_millis(1500);
+        // This board is never seen away, so its restart is taken to have fallen between two looks.
+        p.limits.restart_within = Duration::ZERO;
         let mut con = Script::default();
         assert_eq!(update(&p, &mut con, &AtomicBool::new(false)).await, 1);
         assert!(
             con.output().contains("the board runs 0.3.17, not 0.3.18"),
             "{}",
             con.output()
+        );
+    }
+
+    // ---- what became of the update, played out against a board that changes as time goes by ----
+
+    use bureau_core::testing::{BoardSays, dual_board_saying};
+
+    /// A board that takes the image and then says what `script` has it say at each moment (ms
+    /// after the install); `update` is run against it.
+    async fn endings(script: Vec<(u64, BoardSays)>, limits: Limits) -> (i32, String) {
+        let f = fx(&image("0.3.18", 5000));
+        let installed = Arc::new(Mutex::new(None::<std::time::Instant>));
+        let says = Arc::new(Mutex::new(BoardSays {
+            firmware: Arc::new(Mutex::new("0.3.17".to_string())),
+            ..BoardSays::default()
+        }));
+        let script_first = script
+            .iter()
+            .find(|(from, _)| *from == 0)
+            .map(|(_, s)| s.clone());
+        let (at, current, steps) = (installed.clone(), says.clone(), script);
+        // The script is read as time goes by, once the image is in.
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let Some(since) = *at.lock().unwrap() else {
+                    continue;
+                };
+                let now = since.elapsed().as_millis() as u64;
+                if let Some((_, step)) = steps.iter().rev().find(|(from, _)| *from <= now) {
+                    *current.lock().unwrap() = step.clone();
+                }
+            }
+        });
+        let (at, now) = (installed.clone(), says.clone());
+        let first = script_first.clone();
+        let server = dual_board_saying(
+            "test",
+            move |r| match (r.method.as_str(), r.path.as_str()) {
+                ("POST", "/update/request") => (
+                    200,
+                    format!(r#"{{"id":"{GRANT}","state":"allowed","wait_s":60}}"#),
+                ),
+                ("POST", "/update") => {
+                    // The board is what the script says at its start from the instant it has
+                    // the image, not from the script's next tick.
+                    if let Some(step) = &first {
+                        *now.lock().unwrap() = step.clone();
+                    }
+                    *at.lock().unwrap() = Some(std::time::Instant::now());
+                    (200, "ok, restarting".to_string())
+                }
+                _ => (404, String::new()),
+            },
+            says,
+        )
+        .await;
+        let mut p = params(&f, server.port, true);
+        p.limits = limits;
+        p.verify_every = Duration::from_millis(30);
+        let mut con = Script::default();
+        let code = update(&p, &mut con, &AtomicBool::new(false)).await;
+        (code, con.output())
+    }
+
+    fn says(firmware: &str, trial: Option<bool>) -> BoardSays {
+        BoardSays {
+            firmware: Arc::new(Mutex::new(firmware.to_string())),
+            trial,
+            ..BoardSays::default()
+        }
+    }
+
+    fn away() -> BoardSays {
+        BoardSays {
+            away: true,
+            ..says("", None)
+        }
+    }
+
+    fn quick() -> Limits {
+        Limits {
+            decide_within: Duration::from_millis(2500),
+            restart_within: Duration::from_millis(1500),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_on_trial_is_asked_about_until_it_is_kept() {
+        let (code, out) = endings(
+            vec![
+                (0, away()),
+                (300, says("0.3.18", Some(true))),
+                (900, says("0.3.18", Some(false))),
+            ],
+            quick(),
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("on trial"), "{out}");
+        assert!(out.contains("has kept it"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn an_update_that_stays_on_trial_is_not_a_success_and_says_how_to_go_back() {
+        let (code, out) = endings(
+            vec![(0, away()), (300, says("0.3.18", Some(true)))],
+            Limits {
+                decide_within: Duration::from_millis(2500),
+                ..quick()
+            },
+        )
+        .await;
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("still on trial"), "{out}");
+        assert!(
+            out.contains("nplug the board and plug it in again to go back to the old firmware"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("by itself"),
+            "no promise of a rollback: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_board_that_comes_back_on_the_old_firmware_after_its_restart_has_gone_back() {
+        let (code, out) = endings(
+            vec![(0, away()), (400, says("0.3.17", Some(false)))],
+            quick(),
+        )
+        .await;
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("the board runs 0.3.17, not 0.3.18"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_old_firmware_seen_before_the_restart_is_not_gone_back() {
+        // Still the old one for the first moments (the install is answered before the restart),
+        // then away, then the new one kept.
+        let (code, out) = endings(
+            vec![
+                (0, says("0.3.17", Some(false))),
+                (300, away()),
+                (600, says("0.3.18", Some(false))),
+            ],
+            quick(),
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("did not stay"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_new_firmware_and_then_the_old_is_gone_back() {
+        let (code, out) = endings(
+            vec![
+                (0, away()),
+                (300, says("0.3.18", Some(true))),
+                (900, says("0.3.17", Some(false))),
+            ],
+            quick(),
+        )
+        .await;
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("went back to the old one"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn busy_is_an_answer_only_when_it_names_the_firmware() {
+        // Busy during the trial with the firmware and its trial: asked again, then kept.
+        let busy = |trial| BoardSays {
+            busy: true,
+            names_firmware: true,
+            ..says("0.3.18", Some(trial))
+        };
+        let (code, out) = endings(
+            vec![(0, away()), (300, busy(true)), (900, busy(false))],
+            quick(),
+        )
+        .await;
+        assert_eq!(code, 0, "{out}");
+        // Busy without it says nothing: never success.
+        let mute = BoardSays {
+            busy: true,
+            ..says("", None)
+        };
+        let (code, out) = endings(
+            vec![(0, away()), (300, mute)],
+            Limits {
+                decide_within: Duration::from_millis(1200),
+                ..quick()
+            },
+        )
+        .await;
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("never said which firmware"), "{out}");
+    }
+
+    #[test]
+    fn a_reinstall_of_the_same_version_says_why_it_cannot_tell() {
+        let text = describe(
+            &Fate::Unknown(Why::SameVersion),
+            "0.3.18",
+            Duration::from_secs(240),
+        );
+        assert!(text.contains("already ran 0.3.18"), "{text}");
+        assert!(
+            text.contains("nplug the board and plug it in again"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_board_that_never_returns_is_unknown_never_a_success() {
+        let (code, out) = endings(
+            vec![(0, away())],
+            Limits {
+                decide_within: Duration::from_millis(1200),
+                ..quick()
+            },
+        )
+        .await;
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("didn't come back"), "{out}");
+        assert!(
+            out.contains("nplug the board and plug it in again"),
+            "{out}"
         );
     }
 
@@ -524,6 +807,9 @@ mod tests {
         let f = fx(&image("0.3.18", 5000));
         let log: Log = Arc::new(Mutex::new(Vec::new()));
         let l = log.clone();
+        // The old firmware, until the image is in.
+        let firmware = Arc::new(Mutex::new("0.3.17".to_string()));
+        let fw = firmware.clone();
         let server = dual_board(
             "test",
             move |r| {
@@ -531,10 +817,11 @@ mod tests {
                 if r.path == "/update/request" {
                     (404, String::new())
                 } else {
+                    *fw.lock().unwrap() = "0.3.18".to_string();
                     (200, "done".into())
                 }
             },
-            Arc::new(Mutex::new("0.3.18".to_string())),
+            firmware,
         )
         .await;
         let mut con = Script::default();

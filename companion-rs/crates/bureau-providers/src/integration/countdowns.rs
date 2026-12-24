@@ -23,7 +23,12 @@ impl CountdownsIntegration {
     /// is private).
     pub fn report(cfg: &Config, _outside: &Outside) -> Report {
         let mut notes = Vec::new();
-        let config = CountdownConfig::from_table(&cfg.rest, &mut notes);
+        let config = cfg.countdowns(&mut notes);
+        Self::report_of(cfg, &config, notes)
+    }
+
+    /// What `[countdowns]` (read once) says.
+    fn report_of(cfg: &Config, config: &CountdownConfig, notes: Vec<String>) -> Report {
         let report = if !config.urls.is_empty() || !config.events.is_empty() {
             Report::on(NAME, vec![counted(config.urls.len(), config.events.len())])
         } else if cfg.rest.contains_key("countdowns") {
@@ -40,12 +45,13 @@ impl CountdownsIntegration {
     /// Absent when there is no calendar address and no date. Only a calendar address asks for
     /// the calendars' door; without one (or when it can't be made) the dates still count.
     pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
-        let mut report = Self::report(cfg, outside);
+        let mut notes = Vec::new();
+        let mut config = cfg.countdowns(&mut notes);
+        let mut report = Self::report_of(cfg, &config, notes);
         report.log_warnings();
         if !report.is_on() {
             return (report, None);
         }
-        let mut config = CountdownConfig::from_table(&cfg.rest, &mut Vec::new());
         let offline = || {
             (
                 Arc::new(NoWeb) as Arc<dyn WebGet>,
@@ -136,6 +142,21 @@ mod tests {
     }
 
     const DATES: &str = "[countdowns]\ndays = 2000000\n[[countdowns.events]]\ntitle = \"Launch\"\ndate = 2999-12-15\n";
+
+    /// What the section reader says reaches the report (`bureau doctor` shows it), and an address
+    /// that is not one is never quoted.
+    #[test]
+    fn what_the_reader_leaves_out_is_in_the_report() {
+        let cfg = parse("[countdowns]\nurls = [\"https://c.example/SECRET.ics\", 5]\nevents = 3\n")
+            .unwrap();
+        let report = CountdownsIntegration::report(
+            &cfg,
+            &outside(Path::new("."), &no_key, Internet::offline()),
+        );
+        assert!(report.is_on(), "the good address counts");
+        assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
+        assert!(report.warnings.iter().all(|w| !w.contains("SECRET")));
+    }
 
     #[test]
     fn countdowns_need_a_feed_or_a_date_and_a_client_only_for_a_feed() {

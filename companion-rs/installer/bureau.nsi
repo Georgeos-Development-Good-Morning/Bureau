@@ -71,7 +71,9 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 Var IsUpdate
 Var Existing
+Var AskedDir ; the folder outside the user folder the person said yes to
 
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryChosen
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Bureau.exe"
@@ -85,6 +87,9 @@ Var Existing
 ; registry, and trust keys that aren't the person's.
 Function RefuseElevated
   System::Call 'shell32::IsUserAnAdmin()i.r9'
+  !ifdef TEST_AS_ADMIN ; installer/test/run.ps1 only: CI's user is an administrator
+    StrCpy $9 0
+  !endif
   ${If} $9 != 0
     SetErrorLevel 5
     MessageBox MB_OK|MB_ICONSTOP "Run this setup as yourself, not as administrator. Bureau installs for one person and needs no administrator rights." /SD IDOK
@@ -111,17 +116,29 @@ Function CheckInstDir
   StrLen $R3 "$PROFILE\"
   StrCpy $R4 $INSTDIR $R3
   ${If} $R4 != "$PROFILE\"
+  ${AndIf} $AskedDir != $INSTDIR
     ${If} ${Silent}
       SetErrorLevel 4
       Abort "The install folder is outside your user folder; run the setup without /S to confirm it."
     ${EndIf}
     MessageBox MB_YESNO|MB_ICONEXCLAMATION "The install folder is outside your user folder:$\r$\n$INSTDIR$\r$\n$\r$\nOther people may be able to change programs there. Install anyway?" IDYES +2
     Abort "Install folder not confirmed."
+    StrCpy $AskedDir $INSTDIR
   ${EndIf}
+FunctionEnd
+
+; The folder page's Next: a folder picked there by hand is held to the same rules (Abort stays on
+; the page, so an exit code the last try set is taken back once one is good).
+Function DirectoryChosen
+  Call CheckInstDir
+  SetErrorLevel -1
 FunctionEnd
 
 Function un.onInit
   System::Call 'shell32::IsUserAnAdmin()i.r9'
+  !ifdef TEST_AS_ADMIN ; installer/test/run.ps1 only: CI's user is an administrator
+    StrCpy $9 0
+  !endif
   ${If} $9 != 0
     SetErrorLevel 5
     MessageBox MB_OK|MB_ICONSTOP "Run the uninstaller as yourself, not as administrator." /SD IDOK
@@ -199,9 +216,13 @@ Section "Bureau" SecMain
     Abort "Bureau is still running."
   ${EndIf}
 
-  ; 2. The files. bureau-cli.exe first: Claude Code's hooks run it all the time, so it is the one
-  ; that may stay locked, and stopping there leaves the installed version whole.
+  ; 2. The files. bureau-cli.exe first: Claude Code's hooks run it all the time and a self-update
+  ; waits in it, so it is the one that may be in use, and stopping there leaves the installed
+  ; version whole.
   SetOutPath "$INSTDIR"
+  ${DeleteOld} "$INSTDIR\bureau-cli.exe"
+  ${DeleteOld} "$INSTDIR\Bureau.exe"
+  ${DeleteOld} "$INSTDIR\WebView2Loader.dll"
   ${ReplaceFile} "${STAGE}\bureau-cli.exe" "$INSTDIR\bureau-cli.exe"
   ${ReplaceFile} "${STAGE}\Bureau.exe" "$INSTDIR\Bureau.exe"
   !if /FileExists "${STAGE}\WebView2Loader.dll"
@@ -267,9 +288,28 @@ Section "Uninstall"
     ${EndIf}
   ${EndIf}
 
+  ; Claude Code's and omp's settings call bureau-cli.exe on every prompt: taken out while there is
+  ; still a program that can (nothing of theirs to take out is no failure).
+  ${If} ${FileExists} "$PLUGINSDIR\helper.exe"
+    DetailPrint "Taking Bureau out of Claude Code's and omp's settings"
+    nsExec::ExecToLog '"$PLUGINSDIR\helper.exe" claude-setup --remove --write'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Bureau could not take its hooks out of Claude Code's settings (.claude\settings.json in your user folder). Take out the lines that name bureau-cli.exe by hand." /SD IDOK
+    ${EndIf}
+    nsExec::ExecToLog '"$PLUGINSDIR\helper.exe" omp-setup --remove --write'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Bureau could not take its extension out of omp. Delete it by hand from omp's extensions folder." /SD IDOK
+    ${EndIf}
+  ${EndIf}
+
   Delete "$INSTDIR\Bureau.exe"
   Delete "$INSTDIR\bureau-cli.exe"
   Delete "$INSTDIR\WebView2Loader.dll"
+  ${DeleteOld} "$INSTDIR\Bureau.exe"
+  ${DeleteOld} "$INSTDIR\bureau-cli.exe"
+  ${DeleteOld} "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\installed.marker"
   Delete "$INSTDIR\uninstall.exe"
 

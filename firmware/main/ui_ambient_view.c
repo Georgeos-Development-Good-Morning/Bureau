@@ -7,6 +7,7 @@
 #include "hub_proto.h"
 #include "ui_text.h"
 #include "ui_transit_view.h"
+#include "ui_weather_view.h"
 
 #define DASH "\xE2\x80\x94"  // UI_DASH
 
@@ -75,18 +76,18 @@ void ui_ambient_comp(const ui_ambient_in_t *in, int i, bool summary, ui_ambient_
     const ui_model_t *m = in->m;
     if (i == UI_AMB_C_WEATHER) {
         const ui_weather_t *w = &m->weather;
+        ui_wx_view_t wv;
+        ui_weather_view_now(m, &wv);
         wx_of(w, &c->wx_kind, &c->wx_key);
         c->wx_day = w->is_day;
-        snprintf(c->line1, sizeof(c->line1), "%d°", ui_degrees(w->temp));
-        snprintf(c->line2, sizeof(c->line2), "%s", c->wx_kind >= 0 ? ui_wx_text(c->wx_kind) : DASH);
+        snprintf(c->line1, sizeof(c->line1), "%s", wv.temp);
+        snprintf(c->line2, sizeof(c->line2), "%s", wv.cond);
     } else if (i == UI_AMB_C_AGENDA) {
         const ui_countdown_t *e = in->next;
         snprintf(c->line1, sizeof(c->line1), "%s", e->title);
-        if (e->days < 0) snprintf(c->line2, sizeof(c->line2), "%s", DASH);  // unknown
-        else if (e->days == 0) snprintf(c->line2, sizeof(c->line2), "%s", "Today");
-        else if (e->days == 1) snprintf(c->line2, sizeof(c->line2), "%s", "Tomorrow");
-        else snprintf(c->line2, sizeof(c->line2), "In %d days", e->days);
-        c->line2_tone = e->days == 0 && !in->night ? UI_AMB_TONE_HOT : UI_AMB_TONE_FG2;
+        const int days = ui_countdown_left(e);
+        ui_countdown_words(days, c->line2, sizeof(c->line2));  // "—" when unknown
+        c->line2_tone = days == 0 && !in->night ? UI_AMB_TONE_HOT : UI_AMB_TONE_FG2;
     } else {
         snprintf(c->line1, sizeof(c->line1), "%s", m->media.title);
         snprintf(c->line2, sizeof(c->line2), "%s", m->media.artist);
@@ -128,7 +129,7 @@ static int agenda_soon(const ui_ambient_in_t *in, const ui_countdown_t *out[UI_A
     if (!in->agenda) return 0;
     for (int day = 0; day <= 1; day++) {
         for (int i = 0; i < m->n_countdowns && n < UI_AMB_M_ROWS; i++) {
-            if (m->countdowns[i].days == day) out[n++] = &m->countdowns[i];
+            if (ui_countdown_left(&m->countdowns[i]) == day) out[n++] = &m->countdowns[i];
         }
     }
     return n;
@@ -159,18 +160,16 @@ void ui_ambient_card(const ui_ambient_in_t *in, int i, ui_ambient_card_t *c)
         if (!w->valid || !m->set.on[SET_HOME_WEATHER]) return;
         wx_of(w, &c->wx_kind, &c->wx_key);
         c->wx_day = w->is_day;
-        const char *cond = c->wx_kind >= 0 ? ui_wx_text(c->wx_kind) : DASH;
+        ui_wx_view_t wv;
+        ui_weather_view_now(m, &wv);
         snprintf(c->cap, sizeof(c->cap), "%s", "WEATHER");
-        char high[16], low[16];
-        ui_wx_temperature(high, sizeof(high), w->high);
-        ui_wx_temperature(low, sizeof(low), w->low);
         if (in->analog) {
-            snprintf(c->main, sizeof(c->main), "%d° · %s", ui_degrees(w->temp), cond);
-            snprintf(c->sub, sizeof(c->sub), "High %s · Low %s", high, low);
+            snprintf(c->main, sizeof(c->main), "%s · %s", wv.temp, wv.cond);
+            snprintf(c->sub, sizeof(c->sub), "High %s · Low %s", wv.high, wv.low);
         } else {
-            snprintf(c->main, sizeof(c->main), "%d°", ui_degrees(w->temp));
-            snprintf(c->sub, sizeof(c->sub), "%s", cond);
-            snprintf(c->sub2, sizeof(c->sub2), "High %s · Low %s", high, low);
+            snprintf(c->main, sizeof(c->main), "%s", wv.temp);
+            snprintf(c->sub, sizeof(c->sub), "%s", wv.cond);
+            snprintf(c->sub2, sizeof(c->sub2), "High %s · Low %s", wv.high, wv.low);
         }
         c->on = true;
         return;
@@ -181,14 +180,14 @@ void ui_ambient_card(const ui_ambient_in_t *in, int i, ui_ambient_card_t *c)
         if (!n) return;
         // Digital: the day is the heading, and tomorrow's events get their own heading under
         // today's (the titles keep the card's width). Analog: the day right of each title.
-        bool today = e[0]->days == 0;
+        bool today = ui_countdown_left(e[0]) == 0;
         snprintf(c->cap, sizeof(c->cap), "%s", today ? "TODAY" : "TOMORROW");
         c->cap_tone = today ? UI_AMB_TONE_HOT : UI_AMB_TONE_FG2;
         c->n_rows = n;
         for (int k = 0; k < n; k++) {
             snprintf(c->row[k].title, sizeof(c->row[k].title), "%s", e[k]->title);
-            bool t = e[k]->days == 0;
-            bool heading = !in->analog && k > 0 && t != (e[k - 1]->days == 0);
+            bool t = ui_countdown_left(e[k]) == 0;
+            bool heading = !in->analog && k > 0 && t != (ui_countdown_left(e[k - 1]) == 0);
             c->row[k].when_shown = in->analog || heading;
             c->row[k].when_tone = UI_AMB_TONE_FG2;
             if (in->analog) {

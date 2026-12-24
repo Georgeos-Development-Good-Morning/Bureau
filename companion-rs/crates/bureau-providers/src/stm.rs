@@ -33,7 +33,7 @@ use crate::transit::{
     AppStop, Departure, MAX_DEPARTURES, MAX_MINUTES, MAX_TEXT, METRO_LINES, TransitRead,
     board_label, board_route, departure_json, line_json,
 };
-use crate::web::{Backoff, Clock, WebError, WebGet};
+use crate::web::{Backoff, Clock, Trouble, WebError, WebGet};
 use bureau_core::config::transit::StmSection;
 
 pub const STATUS_URL: &str = "https://api.stm.info/pub/od/i3/v2/messages/etatservice";
@@ -41,6 +41,9 @@ pub const TRIPS_URL: &str = "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdat
 
 /// Metro status changes rarely.
 const STATUS_PERIOD_S: f64 = 300.0;
+/// A metro status older than this missed its turn (the feed reads once a minute): only then does
+/// its age count.
+const STATUS_LATE_S: f64 = STATUS_PERIOD_S + 60.0;
 /// Keep showing the last good metro status this long.
 const LINES_STALE_S: f64 = 30.0 * 60.0;
 /// Bus predictions go stale fast.
@@ -271,6 +274,7 @@ struct Inner {
     status_backoff: Backoff,
     trips_backoff: Backoff,
     disabled: bool,
+    trouble: Trouble,
 }
 
 struct Failure {
@@ -301,6 +305,7 @@ impl StmTransit {
                 status_backoff: Backoff::new(STATUS_PERIOD_S, RETRY_FIRST_S, RETRY_CAP_S),
                 trips_backoff: Backoff::new(0.0, RETRY_FIRST_S, RETRY_CAP_S),
                 disabled: false,
+                trouble: Trouble::new("the key was refused; off until the companion restarts"),
             }),
         }
     }
@@ -375,7 +380,9 @@ impl StmTransit {
     /// A failed part: back off (or, for a refused key, stop for good) and say so once.
     fn failed(&self, what: &str, f: Failure, buses: bool, mono: f64) {
         let mut inner = self.inner();
+        let part = if buses { "departures" } else { "status" };
         if f.rejected {
+            inner.trouble.refused();
             if !inner.disabled {
                 inner.disabled = true;
                 tracing::warn!(
@@ -390,6 +397,10 @@ impl StmTransit {
         } else {
             inner.status_backoff.failure(mono)
         };
+        inner.trouble.failing(
+            part,
+            &format!("{what}: {} (next try in {} s)", f.text, delay as u64),
+        );
         drop(inner);
         self.warn.warn_from(
             "the STM service",
@@ -409,26 +420,58 @@ impl TransitRead for StmTransit {
 
     fn read(&self) -> Payload {
         let (now, mono) = (self.clock.now(), self.clock.mono());
+        if self.available() {
+            if self.cfg.metro {
+                let ready = {
+                    let i = self.inner();
+                    !i.disabled && i.status_backoff.ready(mono)
+                };
+                if ready {
+                    match self.fetch_status() {
+                        Ok(lines) => {
+                            let mut i = self.inner();
+                            i.lines = lines;
+                            i.lines_at = Some(now);
+                            i.status_backoff.success(mono);
+                            i.trouble.worked("status");
+                        }
+                        Err(f) => self.failed("service status", f, false, mono),
+                    }
+                }
+            }
+            if self.wants_buses() {
+                let ready = {
+                    let i = self.inner();
+                    !i.disabled && i.trips_backoff.ready(mono)
+                };
+                if ready {
+                    match self.fetch_departures(now) {
+                        Ok(rows) => {
+                            let mut i = self.inner();
+                            i.departures = rows;
+                            i.departures_at = Some(now);
+                            i.trips_backoff.success(mono);
+                            i.trouble.worked("departures");
+                        }
+                        Err(f) => self.failed("departures", f, true, mono),
+                    }
+                }
+            }
+        }
+        self.remembered()
+    }
+
+    fn remembered(&self) -> Payload {
+        let now = self.clock.now();
         let mut payload = Payload::new();
         if !self.available() {
             return payload;
         }
+        // What the board is told as `age_s`. The buses' own age whenever there are any: the board
+        // greys them by it, and the metro status is asked for five times less often, so its age
+        // would call buses read a moment ago old. With the metro alone, its age once it is late.
+        let mut age = 0.0_f64;
         if self.cfg.metro {
-            let ready = {
-                let i = self.inner();
-                !i.disabled && i.status_backoff.ready(mono)
-            };
-            if ready {
-                match self.fetch_status() {
-                    Ok(lines) => {
-                        let mut i = self.inner();
-                        i.lines = lines;
-                        i.lines_at = Some(now);
-                        i.status_backoff.success(mono);
-                    }
-                    Err(f) => self.failed("service status", f, false, mono),
-                }
-            }
             let i = self.inner();
             if let Some(at) = i.lines_at
                 && !i.lines.is_empty()
@@ -438,24 +481,12 @@ impl TransitRead for StmTransit {
                     "lines".into(),
                     i.lines.iter().map(status_json).collect::<Vec<_>>().into(),
                 );
+                if now - at > STATUS_LATE_S {
+                    age = now - at;
+                }
             }
         }
         if self.wants_buses() {
-            let ready = {
-                let i = self.inner();
-                !i.disabled && i.trips_backoff.ready(mono)
-            };
-            if ready {
-                match self.fetch_departures(now) {
-                    Ok(rows) => {
-                        let mut i = self.inner();
-                        i.departures = rows;
-                        i.departures_at = Some(now);
-                        i.trips_backoff.success(mono);
-                    }
-                    Err(f) => self.failed("departures", f, true, mono),
-                }
-            }
             let i = self.inner();
             if let Some(at) = i.departures_at
                 && now - at <= DEPARTURES_STALE_S
@@ -479,9 +510,17 @@ impl TransitRead for StmTransit {
                     })
                     .collect();
                 payload.insert("departures".into(), rows.into());
+                age = now - at;
             }
         }
+        if !payload.is_empty() && age >= 1.0 {
+            payload.insert("age_s".into(), (age as u64).into());
+        }
         payload
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.inner().trouble.text()
     }
 }
 

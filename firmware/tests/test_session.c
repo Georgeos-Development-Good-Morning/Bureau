@@ -44,14 +44,19 @@ static cJSON *s_got[MAX_FD][8];
 static int s_n_got[MAX_FD];
 static bool s_closed[MAX_FD];
 
+static bool s_on_trial;
+bool hub_port_firmware_on_trial(void) { return s_on_trial; }
 bool hub_port_is_tls(int fd) { return s_tls[fd]; }
 uint64_t hub_port_conn_gen(int fd) { return s_conn_gen[fd]; }
 uint32_t hub_port_now_ms(void) { return s_now; }
 uint32_t hub_port_peer(int fd) { return fd >= 0 && fd < MAX_FD ? s_peer[fd] : 0; }
-void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
+static int s_queue_full;  // this many frames can't be queued
+bool hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
 {
+    if (s_queue_full && s_queue_full--) return false;
     CHECK(fd >= 0 && fd < MAX_FD && s_queued < MAX_Q && json && strlen(json) == len);
     s_queue[s_queued++] = (out_t){fd, strdup(json), close_after, companion, session, s_conn_gen[fd]};
+    return true;
 }
 void hub_port_close(int fd) { s_closing[fd] = true; }
 void hub_port_trust(int fd) { s_trusted[fd]++; }
@@ -121,6 +126,7 @@ pair_result_t pair_attempt(const char *code, const char *name, char token_out[PA
 static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
 static uint32_t s_caps;
 static bool s_unlocked_ui_call;
+static int s_other_computer;
 static bool s_sleeps_before_lock;  // the UI task had the display lock and put the screen to sleep
 void display_lock(void)
 {
@@ -133,6 +139,7 @@ void display_unlock(void) { s_lock--; }
 uint32_t ui_model_now(void) { return s_now; }
 void ui_model_stored(int kind) { (void)kind; if (!s_lock) s_unlocked_ui_call = true; }
 void ui_set_capabilities(uint32_t caps) { s_caps = caps; s_caps_sets++; if (!s_lock) s_unlocked_ui_call = true; }
+void ui_other_computer(void) { s_other_computer++; if (!s_lock) s_unlocked_ui_call = true; }
 void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 {
     (void)rgb565;
@@ -156,6 +163,7 @@ static void reset_with(const hub_session_config_t *cfg)
         s_trusted[fd] = 0;
     }
     s_revalidate = false;
+    s_on_trial = false;
     s_now = 100000;
     pair_book_init(&s_book, NULL, flash_save);
     s_tokens = 0;
@@ -349,6 +357,144 @@ static void test_hello_again_on_the_same_socket(void)
     // A wrong token on a signed-in socket does not sign it out, but is answered and closes it.
     frame(5, "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":\"nope\"}}");
     CHECK(got_error(5, 2, "bad_token") && s_closed[5] && !hub_session_signed_in());
+}
+
+static bool bool_in(const cJSON *msg, const char *key, bool *out)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(msg, "data"), key);
+    if (!cJSON_IsBool(v)) return false;
+    *out = cJSON_IsTrue(v);
+    return true;
+}
+
+#define STATS "{\"v\":1,\"type\":\"stats\",\"data\":{\"cpu\":{\"load\":50}}}"
+
+// After 5 s of quiet the UI task drops what it was told (hub_session_dropped); the first message
+// after that, in the same session, is answered with `forgot`: once for each drop.
+static int forgots(int fd)
+{
+    int n = 0;
+    for (int i = 0; i < s_n_got[fd]; i++) n += strcmp(type_of(fd, i), "forgot") == 0;
+    return n;
+}
+
+static void test_forgot_after_a_drop_in_the_same_session(void)
+{
+    reset();
+    // Nobody is signed in: nothing to tell, and nothing waits for the next one.
+    hub_session_dropped(hub_session_number());
+    hello(5);
+    frame(5, STATS);
+    CHECK(forgots(5) == 0);
+
+    // Quiet for 6 s, the UI task notices and drops: the next message is answered, once.
+    s_now += 6000;
+    CHECK(!hub_session_online());
+    hub_session_dropped(hub_session_number());
+    CHECK(forgots(5) == 0);  // nothing is sent until the connection carries on
+    frame(5, STATS);
+    CHECK(g_ui.have_stats && forgots(5) == 1 && strcmp(type_of(5, s_n_got[5] - 1), "forgot") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(s_got[5][s_n_got[5] - 1], "data") != NULL);
+    frame(5, STATS);
+    frame(5, STATS);
+    CHECK(forgots(5) == 1);
+    // And again for the next drop.
+    s_now += 6000;
+    hub_session_dropped(hub_session_number());
+    frame(5, STATS);
+    CHECK(forgots(5) == 2);
+
+    // A frame that came before the UI task noticed the quiet: nothing was dropped, nothing to say.
+    s_now += 6000;
+    frame(5, STATS);
+    CHECK(hub_session_online() && forgots(5) == 2);
+    CHECK(forgots(5) == 2);
+}
+
+// A `forgot` that can't be queued is not lost: it goes with the next message that can, once.
+static void test_forgot_waits_for_room_in_the_queue(void)
+{
+    reset();
+    hello(5);
+    s_now += 6000;
+    hub_session_dropped(hub_session_number());
+    s_queue_full = 2;
+    frame(5, STATS);
+    frame(5, STATS);
+    CHECK(s_queue_full == 0 && forgots(5) == 0);
+    frame(5, STATS);
+    CHECK(forgots(5) == 1);
+    frame(5, STATS);
+    CHECK(forgots(5) == 1);
+    // A new sign-in says everything again: what was still owed goes with the old session.
+    s_now += 6000;
+    hub_session_dropped(hub_session_number());
+    s_queue_full = 1;
+    frame(5, STATS);
+    hello(5);
+    frame(5, STATS);
+    CHECK(s_queue_full == 0 && forgots(5) == 1);
+}
+
+static void test_forgot_is_for_the_session_that_dropped_only(void)
+{
+    reset();
+    hello(5);
+    s_now += 6000;
+    uint32_t before = hub_session_number();
+    hub_session_dropped(before);
+    // The computer reconnects before it said anything: a new session, a new `welcome`, no `forgot`.
+    sock_close(5);
+    sock_reopen(5);
+    hello(5);
+    CHECK(hub_session_number() != before);
+    frame(5, STATS);
+    CHECK(forgots(5) == 0);
+    // A drop noted for a session that has ended since is not recorded.
+    s_now += 6000;
+    hub_session_dropped(before);
+    frame(5, STATS);
+    CHECK(forgots(5) == 0);
+    // A new `hello` on the same socket is `welcome` again: it says everything, so no `forgot`.
+    hub_session_dropped(hub_session_number());
+    hello(5);
+    frame(5, STATS);
+    CHECK(forgots(5) == 0);
+}
+
+// `welcome` always says whether the firmware is kept yet; `busy` says it too, and which firmware;
+// `replaced` says neither. It follows the image's confirmation from one `hello` to the next.
+static void test_trial_is_told_in_welcome_and_busy(void)
+{
+    bool trial = false;
+    reset();
+    s_on_trial = true;
+    hello(5);
+    CHECK(bool_in(s_got[5][0], "trial", &trial) && trial);
+    // Confirmed in between: the next welcome says so.
+    s_on_trial = false;
+    hello(5);
+    CHECK(bool_in(s_got[5][1], "trial", &trial) && !trial);
+
+    // A computer asked to wait hears the board's firmware and whether it is kept.
+    s_on_trial = true;
+    s_now += 1000;
+    hello_as(6, "secret-token", "laptop", true);
+    CHECK(got_error(6, 0, "busy") && strcmp(data_str(6, 0, "firmware"), "9.9.9") == 0);
+    CHECK(bool_in(s_got[6][0], "trial", &trial) && trial);
+    sock_reopen(6);
+    s_on_trial = false;
+    hello_as(6, "secret-token", "laptop", true);
+    CHECK(got_error(6, 0, "busy") && bool_in(s_got[6][0], "trial", &trial) && !trial);
+
+    // A wrong token learns nothing of it, and `replaced` carries neither field.
+    sock_reopen(7);
+    hello_as(7, "guess", "x", true);
+    CHECK(got_error(7, 0, "bad_token") && !bool_in(s_got[7][0], "trial", &trial));
+    s_now += 5000;
+    hello_as(8, "secret-token", "desk", false);
+    CHECK(got_error(5, 2, "replaced") && !bool_in(s_got[5][2], "trial", &trial));
+    CHECK(strcmp(data_str(5, 2, "firmware"), "") == 0);
 }
 
 // ---- what is queued for one session never reaches another -----------------------------------
@@ -598,6 +744,26 @@ static void test_request_tokens_pause_their_own_sender(void)
     CHECK(s_n_got[5] == 0 && s_closed[5]);
 }
 
+// What the screen shows is the last computer's: it goes when another signs in, also when the last one
+// left only a moment ago (the board has not noticed yet), and stays for the same one coming back.
+static void test_another_computers_data_goes(void)
+{
+    reset();
+    s_other_computer = 0;
+    hello_as(5, "secret-token", "desk", false);
+    CHECK(s_other_computer == 0);  // the first since the start: nothing is shown
+    sock_close(5);
+    sock_reopen(5);
+    hello_as(5, "secret-token", "desk", false);
+    CHECK(s_other_computer == 0);
+    hello_as(6, "secret-token", "laptop", false);
+    CHECK(s_other_computer == 1);
+    sock_close(6);
+    sock_reopen(5);
+    hello_as(5, "secret-token", "desk", false);
+    CHECK(s_other_computer == 2 && !s_unlocked_ui_call);
+}
+
 // ---- diag -------------------------------------------------------------------------------------
 static void test_diag_once_a_minute(void)
 {
@@ -624,6 +790,10 @@ static void test_diag_once_a_minute(void)
     sock_close(6);
     run();
     CHECK(s_n_got[6] == 1 && !hub_session_diag_due());
+    // Back at once, on the same socket number: a new session, so its first one is due straight away.
+    sock_reopen(6);
+    hello_as(6, "secret-token", "laptop", false);
+    CHECK(hub_session_diag_due() && !hub_session_diag_due());
 }
 
 
@@ -725,8 +895,9 @@ static const cJSON *last_got(int fd)
 }
 
 // `error`: the scenario that makes the board send this code (and name `by`, for the two that do).
-static const cJSON *board_error(const char *code, const char *by)
+static const cJSON *board_error(const char *code, const cJSON *data)
 {
+    const char *by = str_in(data, "by");
     if (strcmp(code, "bad_token") == 0) {
         reset();
         hello_as(5, "guess", "x", false);
@@ -742,8 +913,12 @@ static const cJSON *board_error(const char *code, const char *by)
         hello_as(5, "secret-token", "desk", false);
         hello_as(6, "secret-token", by, false);
     } else if (strcmp(code, "busy") == 0) {
-        CHECK(by != NULL);
-        reset();
+        static hub_session_config_t cfg;
+        cfg = CFG;
+        cfg.firmware = str_in(data, "firmware");
+        CHECK(by != NULL && cfg.firmware != NULL);
+        reset_with(&cfg);
+        s_on_trial = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "trial"));
         hello_as(6, "secret-token", by, false);
         hello_as(5, "secret-token", "laptop", true);
     } else if (strcmp(code, "tls_required") == 0) {
@@ -783,6 +958,7 @@ static const cJSON *board_built(const char *type, const cJSON *data)
         cfg.firmware = str_in(data, "firmware");
         CHECK(cfg.firmware != NULL);
         reset_with(&cfg);
+        s_on_trial = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "trial"));
         hub_session_set_screen(screen_on(cJSON_GetObjectItemCaseSensitive(data, "screen")));
         hello(5);
         return last_got(5);
@@ -808,7 +984,7 @@ static const cJSON *board_built(const char *type, const cJSON *data)
     if (strcmp(type, "error") == 0) {
         const char *code = str_in(data, "code");
         CHECK(code != NULL);
-        return board_error(code, str_in(data, "by"));
+        return board_error(code, data);
     }
     if (strcmp(type, "action") == 0) {
         const char *kind = str_in(data, "kind"), *id = str_in(data, "id");
@@ -817,6 +993,14 @@ static const cJSON *board_built(const char *type, const cJSON *data)
         hello(5);
         hub_session_send_action(kind, id);
         run();
+        return last_got(5);
+    }
+    if (strcmp(type, "forgot") == 0) {
+        reset();
+        hello(5);
+        s_now += 6000;
+        hub_session_dropped(hub_session_number());
+        frame(5, STATS);
         return last_got(5);
     }
     if (strcmp(type, "diag") == 0) {
@@ -852,7 +1036,7 @@ static const cJSON *board_built(const char *type, const cJSON *data)
 
 static void test_board_fixtures(void)
 {
-    static const char *const TYPES[] = {"welcome", "paired", "error", "action", "diag", "screen"};
+    static const char *const TYPES[] = {"welcome", "paired", "error", "action", "diag", "screen", "forgot"};
     enum { N_TYPES = sizeof(TYPES) / sizeof(TYPES[0]) };
     int seen[N_TYPES] = {0}, files = 0;
     DIR *root = opendir(BOARD_FIXTURES);
@@ -905,6 +1089,10 @@ int main(void)
     test_other_protocol_versions_are_refused();
     test_newest_companion_takes_over();
     test_hello_again_on_the_same_socket();
+    test_trial_is_told_in_welcome_and_busy();
+    test_forgot_after_a_drop_in_the_same_session();
+    test_forgot_waits_for_room_in_the_queue();
+    test_forgot_is_for_the_session_that_dropped_only();
     test_queued_sends_go_only_to_their_session();
     test_frame_limits();
     test_images_and_staying_online();
@@ -914,6 +1102,7 @@ int main(void)
     test_queued_send_revalidates_credentials();
     test_pairing_again_signs_out_the_computer_it_pushes_off();
     test_request_tokens_pause_their_own_sender();
+    test_another_computers_data_goes();
     test_diag_once_a_minute();
     test_the_companion_is_told_when_the_screen_goes_dark();
     test_a_companion_signing_in_to_a_dark_board_is_told_in_welcome();

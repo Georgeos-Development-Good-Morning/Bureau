@@ -48,13 +48,21 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   their refreshers, capabilities beyond them, the handler of its `ActionKind` with its own
   throttle on a `lane::Lane`); one line in the list of `Assembly::with` and one in `reports`
   (`bureau-runtime/src/assemble.rs`, in `hello`'s order); `bureau doctor` prints the report, so
-  it needs no lines of its own there (Media and Claude add live readings after theirs). A test per integration: config → report. Its handler
+  it needs no lines of its own there (Media and Claude add live readings after theirs). What it must
+  do with no board and no feed running (Claude reads its agents' events) is its `upkeep()`. A test per integration: config → report. Its handler
   looks the board's id up in the companion's own config or state and refuses any other; a kind
   with no handler is "not supported" by the router.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
+- Something drawn over the pages (a dialog, a progress screen, a question): a layer in `ui_layers.c`
+  (which may open over which, which it closes), its root through `ui_overlays.c`; never
+  `lv_obj_move_foreground` by hand. A number or text that two places show (lights on, websites down,
+  the computer's meters, today's weather, a countdown's days): its view (`ui_summary.c`,
+  `ui_computer_view.c`, `ui_weather_view.c`, `ui_countdown_days` in `ui_text.c`), asked by every
+  place; a value asked for on the board and awaiting the computer (Music's seek, volume): `ui_pending.c`.
+  Each is pure with a host test; the sim's scenarios show it.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`; who may sign in: `pair_book.c`, not `pair.c`. A new kind of light: a
   `LightKind` in `bureau-providers/src/lights.rs`, which answers with a typed `Description`
@@ -63,7 +71,9 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   `http_exchange::HttpExchange`, with its row in `bureau-core/tests/unverified_tls_only_in_peek.rs`.
 - Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
   the token and certificate and names the failure; a new reason the companion stops or can't sign
-  in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.
+  in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it; how it
+  is doing in words is `Standing` (`bureau-core/src/standing.rs`), and a command a text names comes
+  from `bureau-core/src/command.rs`, never written out.
 
 ## Build and test
 
@@ -138,9 +148,8 @@ descriptions no "Generated with" line.
 - No clock chip, audio, backlight dimming or battery sense: `board_caps()` reports only
   `BOARD_CAP_SD`. Keep UI for the other caps hidden behind them (`BUREAU_CAPS=all` in the sim).
 - `idf.py size` always shows the 16 KB IRAM row at 100%: overflow IRAM code spills into
-  DIRAM. The real internal-RAM budget is DIRAM (160,598 B used / 181,162 B free static, ESP-IDF 6.1.1, 2026-12-17). Avoid new `IRAM_ATTR`
-  code; it costs DIRAM. (Measured before
-  `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` was merged, which frees ~10 KB; unmeasured on hardware.)
+  DIRAM. The real internal-RAM budget is DIRAM (151,390 B used / 190,370 B free static, ESP-IDF 6.1.1, 2026-12-18). Avoid new `IRAM_ATTR`
+  code; it costs DIRAM. (`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` gives ~10 KB of that; not yet measured on hardware.)
 - LVGL heap lives in PSRAM (`lv_mem_psram.c`).
 - Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
   animations, keep gradients small and static, prefer reusing objects to rebuilding.

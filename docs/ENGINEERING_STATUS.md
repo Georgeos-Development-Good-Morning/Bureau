@@ -1,8 +1,192 @@
 # Engineering status
 
-Last updated 2026-12-17. Nothing below has been run on a physical board unless it
+Last updated 2026-12-22. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
+
+## Fixes from the whole-repository review (2026-12-22)
+
+Bugs older than pass 6, on top of it. Host tests, the simulator, ESP-IDF builds and CI's Windows runner;
+nothing here has met the board or a person's own Windows.
+
+**Installer and tray app**
+
+- **`bureau-cli self-update` could not replace itself.** It waits for the setup, which can't overwrite a
+  running program: exit 6 every time. A program in use is now moved aside (`<name>.<n>.old`) and
+  the new one written in its place; the next setup or the uninstaller deletes it. The fix is in
+  the setup, so an installed 0.4.x can update itself to the first release that has it. CI's Windows job installs, updates from the
+  installed program and uninstalls with the real setup (`installer/test/run.ps1`).
+- **Uninstalling takes Bureau out of Claude Code's and omp's settings**, whose hooks would otherwise call a
+  program that is gone on every prompt. `claude-setup` and `omp-setup` no longer read `config.toml`, so a
+  damaged one can't stop it, and the uninstaller says so when either refuses.
+- **A folder picked by hand on the folder page** is held to the rules `/DIR=` was.
+- **Quit could hang the tray app**: a status change waited for the main thread while the main thread
+  waited for the companion to end. The drawing is handed over now, never waited for.
+
+**Board**
+
+- **Taps act on what was under the finger as it went down**: Agents' Show, GitHub tiles and pull requests,
+  shortcuts, the dock, the shopping list, Home's status line (the lights did already). Scenarios
+  `*-gone`, `press-status-changed`.
+- **An update over HTTPS** gave up at the first 12 s pause: esp-tls reports a receive that timed out as
+  `ESP_TLS_ERR_SSL_WANT_READ`, not httpd's timeout code. Board check owed: an upload at a weak signal.
+- **Another computer signing in** clears what the last one sent, also when the board never saw that one
+  go, and its pages wait anew. **A session's first `diag`** is due at once also on the last session's socket number.
+- **A frame that fails half-way** closes its socket. **Settings** repaints on the UI task, not on
+  the net task's 4 KB stack, when the Wi-Fi changes.
+- **The charts** leave the seconds without a computer empty instead of joining what is either side.
+
+**Companion**
+
+- **Calendars**: an alarm's own title no longer replaces its event's; `UNTIL`, `COUNT` and `INTERVAL` of
+  a yearly event count; a page that is no calendar (a sign-in page with a 200) is a failure and
+  the events stay; a name whose lookup failed is never looked up again by the HTTP client, unjudged.
+- **Media position** moves on from when the player said it (browsers say it only on play, pause, seek).
+- **The microphone key** no longer says "muted" when one of the two default microphones would not open.
+- **GitHub**: one failed hourly read no longer hides the Actions minutes for an hour (the last number stays
+  6 hours, within its month, and a new month is asked about at once); saving repositories in the window keeps those it never showed.
+- **A replaced companion** whose send fails reads what the board said first, and waits its turn.
+- **A panic's text** is in neither the window nor the log, which says only that it happened (the tray app's
+  log also says where).
+- The mock board checks every text's length that PROTOCOL.md gives; CI tests every push to `main`
+  and builds with `--locked`.
+
+## Architecture pass 6, fixes from the review of its pull request (2026-12-22)
+
+Bugs the pass itself brought in, on top of both halves below. Host tests, the simulator and the
+builds only; nothing here has met the board.
+
+- **STM buses no longer look old between two metro readings.** `age_s` was the older of the two
+  parts, and the metro status is read every 5 minutes: buses read that minute turned grey for about
+  half of the time. It is the buses' age now; the metro alone counts once its status is late.
+- **Transit app buses no longer look old between two rationed calls.** The board greys from 150 s and
+  the calls are at least 180 s apart. `age_s` is sent once a call is late (failing, refused, budget
+  spent, outside the hours), or past ten minutes: without `hours` the calls can be half an hour apart.
+- **`forgot` is not lost when it can't be queued** (`hub_port_send` says so): it goes with the next
+  message.
+- **Lyrics come again after a `forgot`.** They answered it before `media` did, and the board drops
+  lyrics that come before their track; the media feed now asks for them once `media` has gone.
+- **GitHub's ages grow** in the message sent again after a `forgot` (`GithubFeed::remembered`).
+- **`bureau update`**: when the look before the install fails, the board may have run the same
+  version, so only a trial seen to end, or the old version seen before the restart, counts as kept
+  (`Why::NotSeenBefore`).
+- **A Wi-Fi list the flash refuses no longer refuses an update** or "Make new identity":
+  `net_flush()` only logs, as `pair_flush()` does. (Replaces what the section below says of
+  `ui_save_all()` naming it.)
+- **Lights:** a level dragged while its light leaves the list no longer stays on the card of the
+  light that took its place. Scenario `lights-drag-light-gone`.
+
+Board checks owed: with the two halves' below.
+
+## Architecture pass 6, firmware half (2026-12-18, branch refactor/pass6)
+
+Ten commits (A and B share one) and this entry, on top of the contract commit 9b5fc5e (`PROTOCOL.md`, `protocol/fixtures/`). Verified by
+host tests, the simulator and an ESP-IDF 6.1.1 build; nothing run on the board.
+
+- **Protocol, board side.** `welcome` always carries `trial`, and the `busy` refusal (after the
+  token check) `firmware` and `trial` (`ota_firmware_on_trial()`); `forgot` goes out after the board
+  dropped the computer's data inside one session (`hub_session_dropped`); `transit` takes `age_s`.
+  The "blocked agents seen before" list is now cleared by a new session number, not by the drop.
+- **Top layer** (`ui_layers.c`, `ui_overlays.c`): one rule table and one registry replace
+  `hold_ambient` and the foreground hacks. Stricter than before: Standby opening closes dialogs; the
+  set-up auto-pair and Wi-Fi offers no longer open over update progress or the "Allow?" question.
+- **Alert policy and press rule** (`ui_alert.c`, `ui_press.c`): one rule for chime / wake / pop-up;
+  one grace-and-release rule shared by the dialogs and the "Needs you" buttons (a finger that slides
+  off no longer fires).
+- **Tap ledger by light id**: a list that changes under a finger moves the tap with its light.
+- **Computer view** (`ui_computer_view.c`): Home, System and Performance paint one reading; the disk
+  warms at 85 % and goes hot at 95 % on every page; Performance's "Last seen" pill now ages.
+- **Summary** (`ui_summary.c`): lights on, websites down and the agents tile asked once. A light
+  that cannot say (Apple Home) is no longer in "N of M on"; Home's caption is "Lights" (or "Lights ·
+  N not responding") when none can say, never "0 on".
+- **Weather view** (`ui_weather_view.c`): today's entry is found by date (new fields `date` on the
+  forecast, its hours and days; `uv`, `rain_mm`, sunrise and sunset per day), so after midnight the
+  new day shows, or "—"; the hourly strip starts at the latest entry not after now. Countdown days
+  come from the event's date (new `year`) when the clock is set, else the sent `days`.
+- **Pending values** (`ui_pending.c`): seek, volume, shuffle, repeat; a refusal ends only the ask
+  it names (before, an older refusal dropped a newer ask).
+- **Saved Wi-Fi list is the fourth Pending save** (`wifi_save_*` in `wifi_store.c`, glue in
+  `net.c`): written at once, a failed write retried by the net task, `ui_save_all()` writes it and
+  names it. `net_forget()` now forgets in memory first and returns false if the flash refused (the
+  write still retries).
+
+Checks, 2026-12-18 (Docker, Ubuntu 24.04): `scripts/docker.sh host-tests` green (new: summary 23,
+weather_view 89, pending 21, wifi_save 38, computer_view 34, alert 16, press 13, layers 62 checks);
+`scripts/docker.sh sim` 506 renders (509 after the review fixes), every change looked at and blessed with its commit (the lights
+header after H, 21 renders); `scripts/docker.sh ui` (ASan/UBSan sweep) 506 renders, 0 failed, 0 changed; `scripts/docker.sh
+firmware` builds without warnings: image 0.2.8452, **DIRAM 151,390 B used / 190,370 free** (2026-12-17: 160,598 /
+181,162, before `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`, which alone freed 10,360 B when measured on 2026-12-11), Flash Code 1,313,608 (+24,624), total image
+1,921,650 B (+29,360) in the 7 MB slot. These are host-measured builds, not board readings.
+
+Review fixes (2026-12-19, on the merge of both halves): the net task is woken (`EV_SAVE`) when a
+write of the Wi-Fi list fails outside it, and a wait it was woken from goes on to its end (a
+backoff is not cut short; `wifi_save_wait_ms` is the pure part); the board's date turning (or its
+clock becoming set) makes `ui.c` ask weather and agenda once (`date_check`), with `midnight-*`
+scenarios (`BUREAU_SEQ=nextday`); the layer rules for Standby's blocked row, rank and touches are
+now asked by the firmware (every root of a layer but the toast is made clickable in
+`ui_layer_adopt`; the sweep did not change). Re-run 2026-12-19: host-tests green (wifi_save 42
+checks), `ui` 509 renders 0 failed, 0 changed, firmware build clean: image 0.2.8453, DIRAM
+151,390 B used / 190,370 free (unchanged), Flash Code 1,313,784, total image 1,921,826 B.
+
+Board checks owed: a `bureau update` and the trial it reports; `forgot` after a Wi-Fi blip with the
+companion still connected; the Wi-Fi list write retry (make the flash refuse a write: a full
+NVS, then forget a network and watch `board-diag.json`); Home's lights caption with an Apple Home
+light; the Weather page and the agenda at midnight with them open; a failed Wi-Fi write while connected is retried within a minute; a Wi-Fi forget and join on the real set-up screen
+(`net.c`'s locks changed: a join and a forget now write through `save_list_locked`).
+
+## Architecture pass 6, companion half (2026-12-19, branch `refactor/pass6`)
+
+Ten commits on top of the contract commit 9b5fc5e (`forgot`, `trial`, `age_s`); the firmware half is
+in the section above. Host tests only: nothing here has met the board.
+
+- **`forgot`** (`Feed::forgot`, `Signals`): every feed sends its current message again; the cover
+  is sent again; internet sources are not asked again. End to end in `board_forgot.rs`.
+- **Update fate** (`bureau-core/src/update_fate.rs`): kept, on trial, gone back, installed, unknown,
+  decided in one place; `bureau update` follows the board and exits 0 only for kept or installed.
+  Mock board: `--ota-ending kept|crashes|vanishes|no-wifi`, `--ota-away`, `--ota-trial` (replace
+  `--ota-rollback`). The README and docs no longer say the board rolls back by itself in 30 s:
+  it stays on trial until a restart, and without Wi-Fi nothing restarts it.
+- **Agent events** are read for the companion's whole life (`Integration::upkeep`), by one age rule
+  (`claude::MAX_AGE_S`, 8 h; a silent session expires after 30 min).
+- **Standing** (`bureau-core/src/standing.rs`, `command.rs`): the tray, the window and the texts follow
+  one description of how the companion is doing and name one set of commands.
+- **Source failure** (`Feed::trouble`) is reported beside the reading it keeps; transit and STM send
+  `age_s`.
+- **`[media]`, `[countdowns]`** have section readers; their notes reach `bureau doctor`, read once.
+- **Known light state** (`light_state.rs`) is shared by the Govee LAN and Bluetooth kinds: one tap at
+  a time, a reading older than a tap is dropped, off then colour or brightness lights the light, a
+  flash puts back a tap made just before it, and what was only asked is never reported as heard.
+  Packet rate is as before (one `turn` before a colour when the light is not known on).
+- **`forgot` costs the internet nothing, in one place** (`Policy::internet`, `Feed::remembered`): the
+  runner answers it for a feed that asks the internet by sending the last message again, aged from
+  the source's memory (transit and STM departures counted down, countdowns for today), never by a
+  read. The uptime feed's own 50 s hold is gone. `board_forgot.rs` counts STM and GitHub requests
+  across three forgots: none.
+- **A reinstall of the version already running** (`update_fate`, `Following::new(expected, before)`):
+  `bureau update` looks at the board once before asking, and for the same version only a trial seen
+  to end (on trial, then not, the board never away between) is Kept; otherwise Unknown with its
+  own sentence. Not excluded: a restart faster than two looks that leaves no `Absent` in between
+  (the `hello` carries no uptime). After an `Absent`, what was seen before no longer gives the
+  reason: silence for good is "didn't come back".
+- **The tray's face** (`lifecycle.rs`) is written and judged under one lock and what the tray is told
+  ends with the newest state, so a pause cannot be followed by "Connected".
+- **Tests no longer race the clock:** the follow-an-update tests set the board's first state at the
+  install, and the diag-writer test uses a 2 s gap and waits for the last report. (Paused tokio time
+  was not used: these tests run over real sockets, where the clock would jump past real IO.)
+- **Redirects** (`bureau-runtime/src/redirects.rs`): the calendar and uptime doors share one rule.
+  Only change: the uptime door now keeps the given host's addresses on later hops (it asked again
+  before), which is the calendar's rule; nothing is loosened.
+- **Lyrics** already in the cache show during a backoff or while another lookup runs (`Lyrics::cached`);
+  the network lookup is still one at a time.
+- **Microphone** has its own module and door (`mic.rs`, `Microphones`), off `ShortcutRunner`; the
+  Windows adapter only lists, reads and sets.
+
+Checks: `cargo fmt`, `clippy -D warnings` and `cargo test --workspace` in WSL (see the final run
+below), clippy for the whole workspace and the tray app for `x86_64-pc-windows-gnu`, the tray app's
+Windows test exes run from Windows (app-unit 46, replies 5, web_page 6, pause_real 1), and
+`scripts/docker.sh companion` (fmt, clippy, 1432 tests, none failed). Owed: the tray window test on
+a desktop, and
+the real-board checks for `forgot`, the trial/kept report and the Govee commands.
 
 ## Wi-Fi receive code in flash (2026-12-11, merged into main 2026-12-18, board check owed)
 
@@ -44,8 +228,8 @@ board:
   reset).
 - From the firmware fixes of 2026-12-11: `diag` freeing stacks from the right server task, the
   shopping list saved before an update's restart, "Make new identity" erasing first.
-- Wi-Fi throughput with and without `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` (branch `perf/wifi-rx-iram`,
-  not merged; would free ~10 KB of DIRAM).
+- Wi-Fi throughput with and without `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` (in `main` since 2026-12-18; what to
+  measure: "Wi-Fi receive code in flash" above).
 - The signed-update profile on hardware (docs/SECURITY.md, "Verified so far", lists the bench
   test).
 - The dark screen (#7, "The companion is told when the screen is dark" below): bytes a minute while

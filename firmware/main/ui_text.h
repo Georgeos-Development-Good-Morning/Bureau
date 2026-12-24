@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <time.h>
 
+#include "ui_types.h"
+
 struct tm;
 
 // A temperature in whole degrees in the unit chosen in Settings, and that unit.
@@ -60,3 +62,13 @@ bool ui_morning_now(void);
 const char *ui_greeting(const struct tm *tm);
 // A failure reason from `action_result`, shown as sent. NULL becomes "".
 const char *ui_reason_text(const char *error);
+
+// Days from `now` to a countdown's date: counted from the date when the board's clock is set (`now`
+// is not NULL, tm_year >= 120) and the event came with a full date, else the days the computer
+// sent (< 0: unknown). An event whose date has passed is -1 (unknown), not a negative number.
+// So "Today" and "Tomorrow" turn over at the board's midnight, not at the next message.
+int ui_countdown_days(const ui_countdown_t *e, const struct tm *now);
+// The same for the clock now (the board's own, or no clock when it isn't set).
+int ui_countdown_left(const ui_countdown_t *e);
+// "Today", "Tomorrow", "In 5 days"; "—" for unknown.
+void ui_countdown_words(int days, char *buf, int n);

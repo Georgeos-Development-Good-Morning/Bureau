@@ -48,6 +48,7 @@
 #                            BUREAU_SEQ=tap:745:31), color, color6, color6link, color8, colorlink,
 #                            bluetooth
 #   BUREAU_BLE=1             the TV strip and the bedroom light are Bluetooth lights (`via`)
+#   BUREAU_DISK=820          GB used of the 953.8 GB disk (86 %: amber from 85, red from 95)
 #   BUREAU_STATS=name        after the usual minute, a minute of protocol/fixtures/stats/<name>.json
 #   BUREAU_CLAUDE=name       announces `claude` and sends protocol/fixtures/claude/<name>.json
 #                            (none working permission question question1 input mixed nousage
@@ -71,12 +72,15 @@
 #   BUREAU_AGENDA=long|nodate|none   three events today and tomorrow with very long titles / two
 #                            events without their date / no events
 #   BUREAU_WX=code,is_day    another weather icon (95,1: a storm)
-#   BUREAU_WXDATA=none|current|extreme   no weather / only now, high and low / 46 °C next to
-#                            -39 °C, a gale, UV 12, a downpour, every day a storm
+#   BUREAU_WXDATA=none|current|extreme|yesterday   no weather / only now, high and low / 46 °C next to
+#                            -39 °C, a gale, UV 12, a downpour, every day a storm / a forecast fetched
+#                            yesterday: today is its second day (its range, "Today" on the week strip)
 #   BUREAU_RESULT=kind,id,ok[,error]   after the tap, the companion answers with an
 #                            action_result (e.g. shortcut,deploy,0,not%20found); only an answer to
 #                            an action the tap sent shows anything (the action ledger)
 #   BUREAU_UPDATE=42         the firmware update screen at 42 %
+#   BUREAU_UPDATE_BEFORE=1   an update began and failed earlier (the sheet was built, then hidden), before the
+#                            view opens: the next BUREAU_UPDATE must still show over it
 #   BUREAU_ASK=plain|older|github      the "Allow?" question (BUREAU_ASK_WAIT=ms lets time pass)
 #
 # ---- what is on the board ---------------------------------------------------------------------
@@ -105,7 +109,13 @@
 #   BUREAU_TAP=x,y           taps there after the view is shown
 #   BUREAU_PRESS=x,y         holds a finger there while the image is written
 #   BUREAU_DRAG=x0,y0,x1,y1  presses, slides and stays down (BUREAU_DRAG_UP=1: lifts first)
+#   BUREAU_DRAG_GONE=N       light N leaves the list before the finger lifts; session, pr, repo,
+#                            shortcut: the first of those does; apps: most of the dock's apps do
+#                            item: the shopping list's first; site: the websites are up again
+#   BUREAU_OTHER=1|late      another computer signs in at once (late: after a minute)
 #   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
+#   BUREAU_SEQ=...,nextday   the clock passes midnight with the page open (the date turns: weather and
+#                            countdowns are worked out again)
 #   BUREAU_SEQ=a,b,...       then, 0.6 s apart: a page key, apps / close (the sheet), a theme
 #                            name, off / on (the computer leaves / comes back and sends everything
 #                            again), stats:name (a minute of protocol/fixtures/stats/<name>.json),
@@ -168,6 +178,7 @@ shortcuts-extreme                    extreme  shortcuts
 shortcuts-notemp                     notemp   shortcuts
 shortcuts-paused                     paused   shortcuts
 shortcuts-unknown                    unknown  shortcuts
+shortcuts-key-gone                   all      shortcuts            BUREAU_DRAG=140,160,140,161 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=shortcut
 lights-all                           all      lights
 lights-offline                       offline  lights
 lights-bare                          bare     lights
@@ -285,6 +296,11 @@ perf-mac                             mac      perf
 perf-idle                            idle     perf
 perf-busy                            busy     perf
 perf-stale                           stale    perf
+perf-stale-ages                      stale    perf                 BUREAU_WAIT=300
+system-disk-warm                     all      system               BUREAU_DISK=820
+system-disk-hot                      all      system               BUREAU_DISK=910
+perf-disk-warm                       mac      perf                 BUREAU_DISK=820
+home-mac-disk-hot                    mac      home                 BUREAU_DISK=910
 perf-extreme                         extreme  perf
 perf-notemp                          notemp   perf
 perf-paused                          paused   perf
@@ -410,6 +426,7 @@ lights-edit-sheet                    all      lights               BUREAU_LIGHTS
 lights-edit-full                     all      lights               BUREAU_LIGHTS=all-six-shown BUREAU_SEQ=tap:745:31 BUREAU_RESULT=light,hall:show,0,board%20full
 lights-lit                           all      lights               BUREAU_SEQ=lit
 lights-onoff3-tap                    all      lights               BUREAU_LIGHTS=onoff3 BUREAU_SEQ=tap:600:324
+lights-drag-light-gone               all      lights               BUREAU_DRAG=60,174,130,174 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=0
 
 # Agents (Claude Code): every example message, toasts, what happens next.
 claude-msg-none                      all      claude               BUREAU_CLAUDE=none
@@ -433,6 +450,7 @@ claude-seq-repeat                    all      home                 BUREAU_CLAUDE
 claude-seq-new                       all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=new
 claude-seq-away                      all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=away
 claude-show-ok                       all      claude               BUREAU_CLAUDE=tokens BUREAU_RESULT=agent,show:3f2a91c0,1
+claude-show-gone                     all      claude               BUREAU_CLAUDE=extreme BUREAU_DRAG=565,135,565,136 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=session
 
 # Sites (uptime) and countdowns.
 sites-failed-home                    all      home                 BUREAU_SITES=failed
@@ -464,6 +482,9 @@ github-ci-unknown                    all      github               BUREAU_GITHUB
 github-counts-unknown                all      github               BUREAU_GITHUB=counts-unknown
 # The latest release's tag is a word: whether the board is up to date isn't known.
 github-release-no-version            all      github               BUREAU_GITHUB=release-no-version BUREAU_TAP=100,230
+github-tile-gone                     all      github               BUREAU_GITHUB=repos BUREAU_DRAG=100,230,100,231 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=repo
+github-pr-gone                       all      github               BUREAU_GITHUB=repos BUREAU_TAP=100,230 BUREAU_DRAG=150,128,150,129 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=pr
+github-other-computer                all      github               BUREAU_GITHUB=repos BUREAU_OTHER=late
 github-repos-home                    all      home                 BUREAU_GITHUB=repos
 
 # Weather.
@@ -497,6 +518,7 @@ music-drag-revert                    all      music                BUREAU_SEEK=1
 shortcuts-ok                         all      shortcuts            BUREAU_RESULT=shortcut,vscode,1
 shortcuts-refused                    all      shortcuts            BUREAU_RESULT=shortcut,deploy,0,not%20found
 shopping-empty                       all      shopping             BUREAU_SHOP=0
+shopping-row-gone                    all      shopping             BUREAU_DRAG=200,190,200,191 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=item
 shopping-empty-home                  all      home                 BUREAU_SHOP=0
 
 # Updates, the "Allow?" question, press feedback, scrolling.
@@ -504,7 +526,14 @@ update-42                            all      home                 BUREAU_UPDATE
 ask-plain                            all      home                 BUREAU_ASK=plain
 ask-older                            all      home                 BUREAU_ASK=older
 ask-github                           all      home                 BUREAU_ASK=github
+update-over-pair-after-failed-update     all      pair                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
+update-over-wifi-after-failed-update     all      wifi                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
+ask-over-update                      all      home                 BUREAU_UPDATE=42 BUREAU_ASK=plain
+ask-over-pair                        all      pair                 BUREAU_ASK=plain
+update-over-ambient                  all      ambient              BUREAU_UPDATE=42
 press-home                           all      home                 BUREAU_PRESS=400,300
+press-dock-gone                      all      home                 BUREAU_DRAG=338,432,338,433 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=apps
+press-status-changed                 all      home                 BUREAU_DRAG=80,432,80,433 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=site
 settings-scrolled                    all      settings             BUREAU_SCROLL=9999
 
 # Standby: faces, morning summary, stale bus data, long titles, turned off, night.
@@ -649,3 +678,9 @@ needs-you-over-sheet                 all      apps                 BUREAU_CLAUDE
 needs-you-theme                      all      home                 BUREAU_CLAUDE=permission BUREAU_SEQ=frost
 needs-you-standby                    all      home                 BUREAU_CLAUDE=permission BUREAU_IDLE=1 BUREAU_WAIT=400
 settings-full-screen-alerts          all      settings-apps        BUREAU_CLAUDE=working BUREAU_SCROLL=9999
+weather-yesterday-weather            all      weather              BUREAU_WXDATA=yesterday
+weather-yesterday-home               all      home                 BUREAU_WXDATA=yesterday
+weather-yesterday-ambient            all      ambient              BUREAU_WXDATA=yesterday
+midnight-weather                     all      weather              BUREAU_CLOCK=23:59 BUREAU_SEQ=nextday
+midnight-home                        all      home                 BUREAU_CLOCK=23:59 BUREAU_SEQ=nextday
+midnight-agenda                      all      agenda               BUREAU_CLOCK=23:59 BUREAU_SEQ=nextday

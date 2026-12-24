@@ -28,6 +28,7 @@
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "esp_tls_errors.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hub_proto.h"
@@ -158,6 +159,9 @@ esp_err_t ota_update_handler(httpd_req_t *req)
     return r;
 }
 
+// The socket's receive wait passed with nothing: over HTTPS httpd hands on esp-tls's own code for it.
+static bool nothing_came(int got) { return got == HTTPD_SOCK_ERR_TIMEOUT || got == ESP_TLS_ERR_SSL_WANT_READ; }
+
 // The image, chunk by chunk, into `slot`; then the slot to start from, and a restart.
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, const oc_grant_t *grant)
 {
@@ -191,7 +195,7 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
             err = ESP_ERR_TIMEOUT;
             break;
         }
-        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+        if (nothing_came(got)) {
             if (++timeouts < MAX_TIMEOUTS) continue;  // slow network: keep waiting a while
             why = "upload stalled";
             err = ESP_ERR_TIMEOUT;
@@ -299,6 +303,7 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
 #define WDT_IDLE_CORES (WDT_CPU0 | WDT_CPU1)  // as sdkconfig has it
 
 static bool s_trial;  // since start-up: a state that can't be read later doesn't end the trial
+static volatile bool s_kept;  // the image was confirmed: the trial is over
 static bool s_trial_wdt;
 
 static void trial_watchdog(bool on)
@@ -343,6 +348,7 @@ static void confirm_task(void *arg)
         }
         esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
         if (err == ESP_OK) {
+            s_kept = true;
             ESP_LOGI(TAG, "firmware confirmed");
             break;
         }
@@ -358,4 +364,9 @@ void ota_confirm_when_healthy(void)
     if (xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 2, NULL) != pdPASS) {
         ESP_LOGE(TAG, "couldn't start firmware confirmation task");
     }
+}
+
+bool ota_firmware_on_trial(void)
+{
+    return s_trial && !s_kept;
 }

@@ -10,6 +10,7 @@ use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::Level;
 use bureau_core::session;
 use bureau_core::telemetry::Telemetry;
+use bureau_providers::integration::Upkeep;
 use bureau_providers::{StatsFeed, system_late_stats_sources, system_stats_sources};
 
 use std::time::Duration;
@@ -94,6 +95,22 @@ pub(crate) async fn run(
     why
 }
 
+/// Runs a job on a blocking thread every `every`, until the handle is dropped. A job that panics
+/// is logged and tried again.
+fn keep_up(job: Upkeep) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut tick = tokio::time::interval(job.every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let work = job.work.clone();
+            if tokio::task::spawn_blocking(move || work()).await.is_err() {
+                tracing::warn!("a background job failed; trying again");
+            }
+        }
+    }))
+}
+
 async fn run_loop(
     dir: PathBuf,
     cfg: Config,
@@ -109,6 +126,8 @@ async fn run_loop(
         () = cancel.cancelled() => return Stopped::Cancelled,
     };
     report.integrations(assembly.reports().to_vec());
+    // Gone with this function: read the agents' events whether or not a board is signed in.
+    let _upkeep: Vec<_> = assembly.upkeep().into_iter().map(keep_up).collect();
     // The Status page asks the lights themselves (the one reader of their `link`).
     if let Some(lights) = assembly.lights() {
         telemetry.set_lights(Arc::new(move || lights.statuses()));
@@ -182,7 +201,11 @@ async fn run_loop(
                     signed_in_for: result.signed_in_for,
                     end: result.end,
                 },
-                Ok(Err(e)) => Ended::Crashed(e.to_string()),
+                // Never the panic's text (`JoinError` prints it): it was not vetted for what it may carry.
+                Ok(Err(_)) => {
+                    tracing::error!("the session crashed");
+                    Ended::Crashed
+                }
                 Err(e) => Ended::NoSession(e),
             },
             () = cancel.cancelled() => {
