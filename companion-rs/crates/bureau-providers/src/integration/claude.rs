@@ -294,6 +294,104 @@ mod tests {
         assert_eq!(kind.0.lock().unwrap().len(), seen, "once only");
     }
 
+    /// The same with a real Govee light on loopback and nothing else running: the flash starts
+    /// the lights itself, hears the light's colour, flashes orange and says that colour again.
+    #[test]
+    fn with_no_board_a_real_lan_light_is_heard_flashed_and_put_back() {
+        use std::net::UdpSocket;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(std::time::Duration::from_millis(30)))
+            .unwrap();
+        let govee = Arc::new(crate::govee::GoveeLan::new(crate::govee::Ports {
+            control: sock.local_addr().unwrap().port(),
+            listen: 0,
+            scan: "127.0.0.1:9".parse().unwrap(),
+            poll: std::time::Duration::from_millis(60),
+        }));
+        let (seen, heard, stop) = (
+            Arc::new(Mutex::new(Vec::<String>::new())),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (g, s, h, st) = (govee.clone(), seen.clone(), heard.clone(), stop.clone());
+        let light = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while !st.load(Ordering::Relaxed) {
+                let Ok(n) = sock.recv(&mut buf) else { continue };
+                let v: serde_json::Value = serde_json::from_slice(&buf[..n]).unwrap();
+                let data = &v["msg"]["data"];
+                match v["msg"]["cmd"].as_str().unwrap() {
+                    "devStatus" => {
+                        let reply = serde_json::json!({"msg": {"cmd": "devStatus", "data": {
+                            "onOff": 1, "brightness": 80,
+                            "color": {"r": 0, "g": 0, "b": 255}, "colorTemInKelvin": 0}}});
+                        if let Some(port) = g.local_port() {
+                            let _ = sock.send_to(reply.to_string().as_bytes(), ("127.0.0.1", port));
+                            h.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    "colorwc" => s.lock().unwrap().push(format!(
+                        "colorwc {},{},{}",
+                        data["color"]["r"], data["color"]["g"], data["color"]["b"]
+                    )),
+                    cmd => s.lock().unwrap().push(format!("{cmd} {}", data["value"])),
+                }
+            }
+        });
+        let desk = bureau_core::lights::LightConfig {
+            id: "desk".into(),
+            name: "Desk".into(),
+            kind: "govee".into(),
+            ip: "127.0.0.1".into(),
+            ..Default::default()
+        };
+        let lights = Arc::new(Lights::new(vec![desk], vec![govee.clone()]));
+        let dir = tempfile::tempdir().unwrap();
+        let spool = dir.path().join("claude-spool");
+        let mut cfg = ClaudeConfig::new(spool.clone());
+        cfg.flash_lights = vec!["desk".into()];
+        // nothing but this: no lights feed, no board
+        let flash = FlashLights::new(Some(lights), cfg.flash_lights.clone(), 90)
+            .unwrap()
+            .without_hold();
+        for _ in 0..150 {
+            if heard.load(Ordering::Relaxed) >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            heard.load(Ordering::Relaxed) >= 2,
+            "the light was never asked"
+        );
+        let claude = Arc::new(Claude::new(
+            cfg,
+            Arc::new(bureau_core::claude_tracker::NoFocus),
+        ));
+        claude.start();
+        let it = ClaudeIntegration::of(claude, Some(flash.clone()));
+        let hook = serde_json::json!({
+            "session_id": "1e98f4c7", "cwd": "/work/app",
+            "hook_event_name": "PermissionRequest", "tool_name": "Bash"
+        });
+        let ev = bureau_core::claude::hook_event(&hook, bureau_core::claude::now_seconds(), None)
+            .unwrap();
+        bureau_core::claude::write_event(&ev, &spool).unwrap();
+        (it.upkeep().unwrap().work)();
+        flash.settle();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        stop.store(true, Ordering::Relaxed);
+        light.join().unwrap();
+        let (r, g, b) = crate::lights::ALERT_RGB;
+        let orange = format!("colorwc {r},{g},{b}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [orange.as_str(), "colorwc 0,0,255", "colorwc 0,0,255"],
+            "orange, then the light's own blue, said twice"
+        );
+    }
+
     #[test]
     fn the_report_says_on_with_the_lights_it_flashes_or_how_to_turn_it_on() {
         let dir = tempfile::tempdir().unwrap();

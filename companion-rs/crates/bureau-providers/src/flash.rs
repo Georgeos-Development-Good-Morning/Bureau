@@ -33,20 +33,25 @@ pub struct FlashLights {
 }
 
 impl FlashLights {
-    /// None when no `flash_lights` are configured or there are no lights at all.
+    /// None when no `flash_lights` are configured or there are no lights at all. Starts the
+    /// lights (listening for them, polling them): a flash comes board or no board, and a light
+    /// whose state was never heard can't be put back, so it would never flash. Starting is
+    /// idempotent: the lights feed starts them again when a board signs in.
     pub fn new(lights: Option<Arc<Lights>>, ids: Vec<String>, usage_pct: u32) -> Option<Arc<Self>> {
         let lights = lights.filter(|l| !l.is_empty())?;
-        (!ids.is_empty()).then(|| {
-            Arc::new(Self {
-                lights,
-                ids,
-                usage_pct,
-                pending: Mutex::default(),
-                busy: Arc::default(),
-                hold: ALERT_HOLD,
-                sleep: Arc::new(std::thread::sleep),
-            })
-        })
+        if ids.is_empty() {
+            return None;
+        }
+        lights.start();
+        Some(Arc::new(Self {
+            lights,
+            ids,
+            usage_pct,
+            pending: Mutex::default(),
+            busy: Arc::default(),
+            hold: ALERT_HOLD,
+            sleep: Arc::new(std::thread::sleep),
+        }))
     }
 
     /// One poll's alerts (`Claude::poll`, board or no board): what to do with them, now
