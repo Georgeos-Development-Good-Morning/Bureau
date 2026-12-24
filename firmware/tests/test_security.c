@@ -503,53 +503,46 @@ static void test_book_forget(void)
     CHECK(pair_book_token_ok(&b, c) && !pair_book_token_ok(&b, d));
 }
 
-// A removal the flash refused is undone by a restart, so it is written again without anyone
-// asking: after 2 s, then less and less often, and at once before a restart.
-static void test_book_retry(void)
+// A removal the flash refused is undone by a restart, so it stays to be saved (pair_book_unsaved)
+// until a save takes it along: the saver writes it again by itself (pair.c, saver.c), and before a
+// restart.
+static void test_book_unsaved(void)
 {
     pair_book_t b;
     token_t a, c;
     book_new(&b);
-    CHECK(pair_book_retry(&b, 0) == -1 && pair_book_flush(&b) && s_saves == 0);  // nothing to save
+    CHECK(!pair_book_unsaved(&b) && pair_book_flush(&b) && s_saves == 0);  // nothing to save
     CHECK(book_pair(&b, "a", 1, a) == PAIR_OK && book_pair(&b, "c", 2, c) == PAIR_OK);
-    CHECK(pair_book_retry(&b, 0) == -1 && s_saves == 2);
+    CHECK(!pair_book_unsaved(&b) && s_saves == 2);
 
-    uint32_t t = UINT32_MAX - 3000;  // the clock wraps while it waits
     s_flash_fails = true;
-    CHECK(!pair_book_forget(&b, "a") && s_saves == 3);
-    CHECK(pair_book_retry(&b, t) == 2000 && s_saves == 3);
-    CHECK(pair_book_retry(&b, t + 500) == 1500 && s_saves == 3);  // not due: not written
-    static const int WAITS[] = {4000, 8000, 16000, 32000, 60000, 60000};
-    t += 2000;
-    for (int i = 0; i < 6; i++) {
-        CHECK(pair_book_retry(&b, t) == WAITS[i] && s_saves == 4 + i);
-        t += (uint32_t)WAITS[i];
-    }
+    CHECK(!pair_book_forget(&b, "a") && s_saves == 3 && pair_book_unsaved(&b));
+    CHECK(!pair_book_flush(&b) && s_saves == 4 && pair_book_unsaved(&b));
     uint32_t epoch = pair_book_epoch(&b);
     s_flash_fails = false;
-    CHECK(pair_book_retry(&b, t) == -1 && s_saves == 10);
+    CHECK(pair_book_flush(&b) && s_saves == 5 && !pair_book_unsaved(&b));
+    CHECK(pair_book_flush(&b) && s_saves == 5);  // saved: not written again
     CHECK(book_count(&b) == 1 && s_flash.n == 1 && pair_book_epoch(&b) == epoch);
     book_restart(&b);
     CHECK(!pair_book_token_ok(&b, a) && pair_book_token_ok(&b, c));
 
-    // The next one starts from 2 s again. A restart doesn't wait for it.
     s_flash_fails = true;
-    CHECK(!pair_book_forget_all(&b) && pair_book_retry(&b, t) == 2000);
+    CHECK(!pair_book_forget_all(&b) && pair_book_unsaved(&b));
     CHECK(!pair_book_flush(&b) && s_flash.n == 1);
     s_flash_fails = false;
-    CHECK(pair_book_flush(&b) && s_flash.n == 0 && pair_book_retry(&b, t) == -1);
+    CHECK(pair_book_flush(&b) && s_flash.n == 0 && !pair_book_unsaved(&b));
     book_restart(&b);
     CHECK(pair_book_empty(&b));
 
     // A pairing's save is also the removal's: nothing is left to try.
     CHECK(book_pair(&b, "a", 1, a) == PAIR_OK);
     s_flash_fails = true;
-    CHECK(!pair_book_forget(&b, "a") && pair_book_retry(&b, t) == 2000);
+    CHECK(!pair_book_forget(&b, "a") && pair_book_unsaved(&b));
     CHECK(book_pair(&b, "c", 2, c) == PAIR_STORAGE);  // a refused pairing is not tried again
     s_flash_fails = false;
     CHECK(book_pair(&b, "c", 2, c) == PAIR_OK);
     int before = s_saves;
-    CHECK(pair_book_retry(&b, t + 5000) == -1 && s_saves == before && s_flash.n == 1);
+    CHECK(!pair_book_unsaved(&b) && pair_book_flush(&b) && s_saves == before && s_flash.n == 1);
 }
 
 static void test_book_forget_all(void)
@@ -804,7 +797,7 @@ int main(void)
     test_book_pairing();
     test_book_forget();
     test_book_forget_all();
-    test_book_retry();
+    test_book_unsaved();
     test_book_saved_list();
     test_wifi();
     test_version();

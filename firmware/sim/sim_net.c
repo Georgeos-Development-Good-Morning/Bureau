@@ -155,7 +155,6 @@ bool pair_forget(const char *name)
     return true;
 }
 
-void pair_flush(void) {}
 bool pair_no_credentials(void) { return !strcmp(env("BUREAU_PAIR", ""), "need"); }
 
 // ---- tabs -----------------------------------------------------------------------------------------
@@ -230,4 +229,3 @@ bool tls_identity_pairing_ready(void) { return tls_identity_fingerprint()[0] != 
 
 bool tls_identity_renew(void) { s_n_pcs = 0; return true; }
 
-void net_flush(void) {}

@@ -43,7 +43,9 @@ void settings_load(settings_t*s){ settings_defaults(s);
 bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY"); if(!b||!*b) return false;
   *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
-bool settings_save(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); return true; }
+void settings_save_soon(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); }
+#include "saver.h"
+const char *saver_flush_all(void){ return NULL; }
 #include "ui_internal.h"  // ui_settings_rail_y(), ui_selftest_open(), ui_focus_start()
 extern int sim_backlight_pct(void);
 // BUREAU_DATE / BUREAU_DAYS / BUREAU_CLOCK: the program's own time() wins over the C library's.

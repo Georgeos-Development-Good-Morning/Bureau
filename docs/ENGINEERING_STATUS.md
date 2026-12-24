@@ -4,6 +4,33 @@ Last updated 2026-12-24. Nothing below has been run on a physical board unless i
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
+## Architecture review 7, the board (2026-12-24, `refactor/pass7-firmware`)
+
+Host tests (ASan/UBSan), the simulator sweep and an ESP-IDF build; nothing here has met the board.
+
+- **Wi-Fi view** (`ui_wifi_view.c`): Home's hint, Settings' Wi-Fi and About, setup and the self-test
+  read one set of bars and words (-77 dBm and below is weak). About in the simulator now shows the address.
+- **Every "All apps" line from its own page's view**; Home's caption reads "Shopping · N to buy" and
+  its agent tile's detail is the Claude view's ("Bash · for 6 s"). Transit says "Normal service" only
+  when all four lines are normal.
+- **Agenda view** (`ui_agenda_view.c`): the Agenda page, Home's tile and the "All apps" line agree.
+- **Small leaks**: the "Allow?" button arms through `ui_press_guard`; one `ui_time_text`; "the clock is
+  set" is `ui_clock_of()` everywhere.
+- **One saver** (`saver.c`) behind the four Pending saves (settings, shopping list, saved Wi-Fi networks,
+  the pairing book's removals): one task, stack 4096 B in internal RAM, priority 2, replacing the shopping
+  list's task, the settings' LVGL timer, the pairing book's retry task and the net task's Wi-Fi retry.
+  NVS keys and blob layouts are unchanged. The settings are now written by the saver, not the UI task.
+  If the task cannot be made at boot, edits wait for `ui_save_all()` (logged, tried again every 5 s).
+
+Board checks owed:
+- [ ] Change a setting, add and tick shopping items, forget a Wi-Fi network, unpair a computer; restart
+      from Settings: all four kept.
+- [ ] The same, then a power cut ~5 s after the last edit: all four kept (shopping is due 3 s after the
+      first edit, settings 2 s after the last, Wi-Fi at once and retried from 1 s).
+- [ ] An update over Wi-Fi right after an edit: the restart saves first; the board comes back with it.
+- [ ] An hour of use with edits: no watchdog, no "saver" error in the log.
+- [ ] Home, Settings → About/Wi-Fi, setup's bars and the self-test show the same signal words.
+
 ## Fixes from the review of `main...dev` (2026-12-24)
 
 Host tests, the simulator (no render changed), an ESP-IDF build and the companion's tests; nothing here has met

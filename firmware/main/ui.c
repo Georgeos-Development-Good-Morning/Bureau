@@ -23,7 +23,7 @@
 #include "net.h"
 #include "ota_consent.h"
 #include "pair.h"
-#include "pending_save.h"
+#include "saver.h"
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
@@ -88,59 +88,11 @@ void ui_settings_set_theme(int theme)
 
 static void accent_retarget(bool animate);
 
-// A run of toggles is one write: the save waits until SETTINGS_SAVE_DELAY_MS after the last
-// change (NVS is small and wears; settings_save skips what did not change), and is tried again
-// if it fails (pending_save.h). A power cut in that window loses only those last taps.
-#define SETTINGS_SAVE_DELAY_MS 2000
-static lv_timer_t *s_save_timer;
-static pending_save_t s_save = PENDING_SAVE_INIT(SETTINGS_SAVE_DELAY_MS, true);
+// A run of toggles is one write, made by the saver from a copy taken here (settings.h).
+void ui_settings_save_soon(void) { settings_save_soon(&g_ui.set); }
 
-static void save_timer_cb(lv_timer_t *t);
-static void arm_settings_save(void)
-{
-    int32_t due = pending_save_due_ms(&s_save, lv_tick_get());
-    if (!s_save_timer && due >= 0) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
-    if (!s_save_timer) return;
-    if (due < 0) {
-        lv_timer_pause(s_save_timer);
-        return;
-    }
-    lv_timer_set_period(s_save_timer, (uint32_t)due);
-    lv_timer_reset(s_save_timer);
-    lv_timer_resume(s_save_timer);
-}
-
-static bool settings_flush(void)
-{
-    bool ok = true;
-    if (pending_save_begin(&s_save)) {
-        ok = settings_save(&g_ui.set);
-        pending_save_done(&s_save, lv_tick_get(), ok);
-    }
-    arm_settings_save();
-    return ok;
-}
-
-static void save_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    settings_flush();
-}
-
-void ui_settings_save_soon(void)
-{
-    pending_save_edited(&s_save, lv_tick_get());
-    arm_settings_save();
-}
-
-const char *ui_save_all(void)
-{
-    bool settings = settings_flush();
-    bool list = shop_store_flush();
-    net_flush();
-    pair_flush();
-    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
-}
+// Every Pending save, through the one saver (saver.h).
+const char *ui_save_all(void) { return saver_flush_all(); }
 
 void ui_settings_changed(void)
 {

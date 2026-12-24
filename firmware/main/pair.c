@@ -12,6 +12,7 @@
 #include "hub_proto.h"  // hub_memzero(), hub_token_is_default()
 #include "nvs.h"
 #include "nvs_blob.h"
+#include "saver.h"
 #include "sdkconfig.h"
 #include "tls_identity.h"
 
@@ -32,31 +33,27 @@ static bool save_list(const pair_list_t *list)
     return nvs_blob_save("paired", list, sizeof(*list), "the paired computers");
 }
 
-// Exists only while a removal is unsaved: until it is, a restart would let that computer back in.
-// A task of its own: a flash write needs more stack than the esp_timer task has to spare, and
-// would hold up the sockets' deadlines there.
-static bool s_retrying;
+// A removal the flash refused: until it is saved, a restart would let that computer back in. The
+// saver (saver.h) writes it again, first after PAIR_RETRY_MS, then less and less often, and
+// before a restart (only logged if it fails there: refusing the restart would not help, since a
+// power cut undoes the removal too, and it could refuse the update that repairs the board).
+#define PAIR_RETRY_MS 2000
+static int s_saver = -1;
 
-static void retry_task(void *arg)
+// The saver's write: with the lock held across it, as the book's own saves are.
+static bool write_removal(void *ctx)
 {
-    (void)arg;
-    for (;;) {
-        lock();
-        int32_t wait = pair_book_retry(&s_book, (uint32_t)now_ms());
-        if (wait < 0) s_retrying = false;
-        unlock();
-        if (wait < 0) break;
-        vTaskDelay(pdMS_TO_TICKS(wait) + 1);  // + 1: never short of a tick
-    }
-    vTaskDelete(NULL);
+    (void)ctx;
+    lock();
+    bool ok = pair_book_flush(&s_book);
+    unlock();
+    return ok;
 }
 
 // After every removal, with the lock held.
 static void retry_soon(void)
 {
-    if (pair_book_retry(&s_book, (uint32_t)now_ms()) < 0 || s_retrying) return;
-    // No memory for it: pair_flush() still tries.
-    s_retrying = xTaskCreate(retry_task, "pair_save", 4096, NULL, 2, NULL) == pdPASS;
+    if (pair_book_unsaved(&s_book)) saver_edited(s_saver);
 }
 
 uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }
@@ -64,6 +61,7 @@ uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }
 void pair_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
+    s_saver = saver_add("the paired computers", PAIR_RETRY_MS, false, false, write_removal, NULL);
     pair_list_t saved;
     nvs_handle_t h;
     bool read = false;
@@ -128,14 +126,6 @@ bool pair_forget_all(void)
     retry_soon();
     unlock();
     return ok;
-}
-
-void pair_flush(void)
-{
-    lock();
-    bool ok = pair_book_flush(&s_book);
-    unlock();
-    if (!ok) ESP_LOGW(TAG, "an unpaired computer could not be removed from flash");
 }
 
 bool pair_no_credentials(void)

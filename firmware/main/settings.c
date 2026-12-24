@@ -12,7 +12,10 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
+#include "saver.h"
 
 static const char *TAG = "settings";
 
@@ -26,8 +29,17 @@ static bool s_nums_known;
 static int64_t s_saved_hold;
 static bool s_hold_known = true;  // nothing saved reads as 0
 
+static bool write_settings(void *ctx);
+static SemaphoreHandle_t s_copy_lock;  // s_copy: the UI task copies in, the saver's write copies out
+static settings_t s_copy;              // the settings as last changed
+static int s_saver = -1;
+
 void settings_load(settings_t *s)
 {
+    if (s_saver < 0) {
+        s_copy_lock = xSemaphoreCreateMutex();
+        if (s_copy_lock) s_saver = saver_add("the board's settings", SETTINGS_SAVE_DELAY_MS, true, true, write_settings, NULL);
+    }
     settings_defaults(s);
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READONLY, &h) != ESP_OK) return;  // nothing saved yet
@@ -54,7 +66,8 @@ void settings_load(settings_t *s)
     nvs_close(h);
 }
 
-bool settings_save(const settings_t *s)
+// Only the saver's write calls it (its write lock held), so the saved copies above have one writer.
+static bool settings_save(const settings_t *s)
 {
     uint64_t bits = settings_pack(s);
     bool bits_same = s_saved_known && bits == s_saved_bits;
@@ -88,4 +101,26 @@ bool settings_save(const settings_t *s)
     }
     nvs_close(h);
     return ok;
+}
+
+static bool write_settings(void *ctx)
+{
+    (void)ctx;
+    settings_t s;
+    xSemaphoreTake(s_copy_lock, portMAX_DELAY);
+    s = s_copy;
+    xSemaphoreGive(s_copy_lock);
+    return settings_save(&s);
+}
+
+void settings_save_soon(const settings_t *s)
+{
+    if (s_saver < 0) {  // no saver: written now
+        settings_save(s);
+        return;
+    }
+    xSemaphoreTake(s_copy_lock, portMAX_DELAY);
+    s_copy = *s;
+    xSemaphoreGive(s_copy_lock);
+    saver_edited(s_saver);
 }

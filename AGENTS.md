@@ -157,8 +157,9 @@ descriptions no "Generated with" line.
 - LVGL heap lives in PSRAM (`lv_mem_psram.c`).
 - Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
   animations, keep gradients small and static, prefer reusing objects to rebuilding.
-- NVS is 24 KB: coalesce writes, never write on every UI event (`pending_save.h`). A restart the
-  firmware makes itself calls `ui_save_all()` first.
+- NVS is 24 KB: coalesce writes, never write on every UI event: something new kept in flash is one
+  more `saver_add` (`saver.h`; when it is due is `pending_save.h`), never a task or timer of its
+  own. A restart the firmware makes itself calls `ui_save_all()` (`saver_flush_all()`) first.
 
 ## Protocol conventions
 

@@ -3,9 +3,9 @@
 // NVS is small and wears, so an edit is not written at once: a run of them is one write, some
 // time after the first or the last, and a write that fails is tried again by itself, less and
 // less often. This keeps only that: what is dirty, when the next write is due, what a write's
-// result means. The settings (ui.c) and the shopping list (shop_store.c) each have one, with their
-// own copy of the data, timer and locks; the pairing book (pair_book.c) has one for a removal the
-// flash refused. Pure: the clock is the caller's (firmware/tests/test_pending_save.c).
+// result means. The saver (saver.c) holds one for each of the settings, the shopping list, the
+// saved Wi-Fi networks and the pairing book's removals, and runs them all. Pure: the clock is the
+// caller's (firmware/tests/test_pending_save.c).
 #pragma once
 
 #include <stdbool.h>

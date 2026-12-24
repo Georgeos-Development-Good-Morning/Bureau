@@ -201,6 +201,10 @@ static inline void settings_unpack(settings_t *s, uint64_t bits, int count)
 // for a moment is harmless to every reader).
 bool settings_on(int key);
 
-// Defaults, then whatever was saved.
+// Defaults, then whatever was saved. Also adds the settings to the saver (saver.h).
 void settings_load(settings_t *s);
-bool settings_save(const settings_t *s);
+// The settings changed: copies `s` now (on the UI task, display lock held) and the saver writes
+// that copy SETTINGS_SAVE_DELAY_MS after the last change, only the keys that changed. A run of
+// toggles is one write; a power cut in that window loses only those last taps.
+#define SETTINGS_SAVE_DELAY_MS 2000
+void settings_save_soon(const settings_t *s);
