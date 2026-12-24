@@ -9,6 +9,7 @@
 #include "ui_actions.h"
 #include "ui.h"
 #include "ui_age.h"
+#include "ui_held.h"
 #include "ui_taps.h"
 #include "ui_text.h"
 
@@ -261,6 +262,14 @@ void ui_action_result(const ui_action_result_t *r)
 }
 
 // ---- lists ------------------------------------------------------------------------------------
+void ui_new_session(void)
+{
+    ui_held_new_session();
+    ui_actions_clear();
+    memset(&g_ui.result, 0, sizeof(g_ui.result));
+    if (g_ui.n_shortcuts) ui_set_shortcuts(NULL, 0);
+}
+
 void ui_set_shortcuts(const ui_shortcut_t *items, int n)
 {
     if (n > UI_MAX_SHORTCUTS) n = UI_MAX_SHORTCUTS;

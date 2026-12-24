@@ -55,7 +55,9 @@ void shop_store_save(const char *buf, size_t len)
 {
     if (len > sizeof(s_pending)) return;  // can't happen: shopping.c never makes more
     if (s_saver < 0) {  // before shop_store_load(), or no room for it: written now
-        s_direct_ok = save_if_changed(buf, len);
+        memcpy(s_pending, buf, len);
+        s_pending_len = len;
+        s_direct_ok = save_if_changed(s_pending, s_pending_len);
         return;
     }
     xSemaphoreTake(s_pending_lock, portMAX_DELAY);
@@ -65,7 +67,13 @@ void shop_store_save(const char *buf, size_t len)
     if (!saver_edited(s_saver)) saver_flush(s_saver);  // no saver task: written now
 }
 
-bool shop_store_flush(void) { return s_saver < 0 ? s_direct_ok : saver_flush(s_saver); }
+bool shop_store_retry_direct(void)
+{
+    if (!s_direct_ok) s_direct_ok = save_if_changed(s_pending, s_pending_len);
+    return s_direct_ok;
+}
+
+bool shop_store_flush(void) { return s_saver < 0 ? shop_store_retry_direct() : saver_flush(s_saver); }
 
 size_t shop_store_load(char *buf, size_t cap)
 {

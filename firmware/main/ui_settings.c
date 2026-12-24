@@ -666,7 +666,9 @@ static lv_obj_t *section_build(int sec)
         const char *fp = tls_identity_fingerprint();
         info_row(gid, "Fingerprint", fp[0] ? fp : NULL);
         button_row(gid, "New identity", "Make new", renew_cb, NULL);
-        note(p, "\"bureau pair\" shows the fingerprint it sees: it should match this one.");
+        note(p, fp[0] ? "\"bureau pair\" shows the fingerprint it sees: it should match this one."
+                      : "This board has no working identity, so computers can't connect. Restart it; if this "
+                        "stays, make a new one and pair again.");
         lv_obj_t *g3 = group(p, "FIRMWARE UPDATES");
         row(g3, SET_CONFIRM_UPDATES, false);
         lv_obj_t *dbg = group(p, "DEVELOPER");

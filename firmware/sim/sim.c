@@ -44,8 +44,7 @@ bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY
   *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
 void settings_save_soon(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); }
-#include "saver.h"
-const char *saver_flush_all(void){ return NULL; }
+const char *ui_save_all(void){ return NULL; }
 #include "ui_internal.h"  // ui_settings_rail_y(), ui_selftest_open(), ui_focus_start()
 extern int sim_backlight_pct(void);
 // BUREAU_DATE / BUREAU_DAYS / BUREAU_CLOCK: the program's own time() wins over the C library's.
@@ -141,6 +140,7 @@ int main(int argc,char**argv){
   lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,touch);
   const char*tabarg = argc>4 ? argv[4] : "";
   sim_ambient_idle = getenv("BUREAU_IDLE") && atoi(getenv("BUREAU_IDLE"));
+  if(!strcmp(tabarg,"storage-error")){ ui_storage_error(NULL); run(100); if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); } dump(argv[1]); return 0; }
   shopping_init(1);
   if(!getenv("BUREAU_SHOP") || atoi(getenv("BUREAU_SHOP"))){
     static const char*const things[]={"Milk","Eggs","Sourdough bread","Coffee beans","Tomatoes","Olive oil","Dish soap","Bananas","Crème fraîche"};
@@ -383,6 +383,7 @@ int main(int argc,char**argv){
           if(*g=='p') for(int i=0;i<gh.n_repos;i++){ ui_gh_repo_t*r=&gh.repos[i]; if(r->n_prs){ r->n_prs--; memmove(r->prs,r->prs+1,(size_t)r->n_prs*sizeof r->prs[0]); } }
           else { gh.n_repos--; memmove(gh.repos,gh.repos+1,(size_t)gh.n_repos*sizeof gh.repos[0]); }
           ui_set_github(&gh); }
+        if(!strcmp(g,"handover")){ ui_new_session(); fx_once("config",keys); }
         if(!strcmp(g,"shortcut")){ static ui_shortcut_t sc[UI_MAX_SHORTCUTS]; int n=g_ui.n_shortcuts-1; memcpy(sc,g_ui.shortcuts+1,(size_t)n*sizeof sc[0]); ui_set_shortcuts(sc,n); }
         if(!strcmp(g,"item")){ shopping_remove(shopping_item(0)->id); ui_nav_broadcast(UI_EV_SHOPPING); }
         if(!strcmp(g,"site")){ static ui_site_t up[UI_MAX_SITES]; int n=g_ui.n_sites; memcpy(up,g_ui.sites,sizeof up); for(int i=0;i<n;i++) { up[i].up=true; up[i].state=UI_SITE_UP; } ui_set_sites(up,n); }
@@ -392,9 +393,10 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_OTHER")){ if(!strcmp(getenv("BUREAU_OTHER"),"late")) run(6000); ui_other_computer(); run(30); }
   if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
-  // BUREAU_ASK=plain|older|github shows the "Allow?" question for a firmware update (BUREAU_ASK_WAIT=ms lets time pass).
-  if(getenv("BUREAU_ASK")){ const char *a=getenv("BUREAU_ASK"); bool gh=!strcmp(a,"github");
-    ui_update_ask("DESKTOP-PC", "1.4.0", !strcmp(a,"older"), gh, NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
+  // Plain request, downgrade or maximum length requester.
+  if(getenv("BUREAU_ASK")){ const char *a=getenv("BUREAU_ASK"); bool wide=!strcmp(a,"long");
+    ui_update_ask(wide?"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW":"DESKTOP-PC",
+                  wide?"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW":"1.4.0", wide||!strcmp(a,"older"), NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s

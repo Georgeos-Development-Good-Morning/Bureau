@@ -40,7 +40,8 @@ int tls_identity_make(const char *hostname, uint8_t *key, size_t key_cap, size_t
 int tls_sha256(const uint8_t *der, size_t len, uint8_t out[32]);
 
 #ifndef TLS_IDENTITY_HOST_TEST
-// Loads the identity from NVS, or makes and saves one. Call once at start, after nvs_flash_init()
+// Loads the identity from NVS, or makes and saves one if absent. An unreadable identity is
+// left alone until the user requests a reset. Call once at start, after nvs_flash_init()
 // and after Wi-Fi has started (the RNG is only truly random with the radio on), before the web
 // server starts. False: no identity (the HTTPS server then doesn't start).
 bool tls_identity_init(void);
@@ -53,9 +54,8 @@ const uint8_t *tls_identity_key(size_t *len);
 // The certificate's fingerprint as tls_fingerprint_text() writes it; "" without an identity.
 const char *tls_identity_fingerprint(void);
 
-// Erases the saved identity, then forgets the paired credentials. On success, the caller
-// restarts to create a new identity. On failure the saved identity may be half erased and
-// pairing is off until the board restarts; paired computers are forgotten only once it is gone.
+// Forgets the paired credentials before erasing the identity. On success the caller restarts
+// to create a new identity. Pairing stays off until restart, including on partial failure.
 bool tls_identity_renew(void);
 // Pairing needs a saved identity and a usable fingerprint.
 bool tls_identity_pairing_ready(void);

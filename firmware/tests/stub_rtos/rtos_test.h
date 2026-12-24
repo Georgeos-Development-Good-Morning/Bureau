@@ -14,7 +14,8 @@
 struct test_lock { int held; };
 static struct test_lock s_locks[16];
 static int s_n_locks;
-SemaphoreHandle_t xSemaphoreCreateMutex(void) { return &s_locks[s_n_locks++ % 16]; }
+static bool s_no_mutex;
+SemaphoreHandle_t xSemaphoreCreateMutex(void) { return s_no_mutex ? NULL : &s_locks[s_n_locks++ % 16]; }
 void vSemaphoreDelete(SemaphoreHandle_t s) { (void)s; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait) { (void)wait; CHECK(!s->held); s->held = 1; return pdTRUE; }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { CHECK(s->held); s->held = 0; return pdTRUE; }

@@ -208,3 +208,5 @@ void settings_load(settings_t *s);
 // toggles is one write; a power cut in that window loses only those last taps.
 #define SETTINGS_SAVE_DELAY_MS 2000
 void settings_save_soon(const settings_t *s);
+// With the display lock held, retry a failed write made without a saver.
+bool settings_retry_direct(void);

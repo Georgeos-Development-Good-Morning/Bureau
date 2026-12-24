@@ -28,6 +28,9 @@ int pair_names(char names[][PAIR_NAME_LEN], int max);
 // same, and saved again by itself until that works.
 bool pair_forget(const char *name);
 bool pair_forget_all(void);
+// Before a restart: one more try at a removal that was not saved, when there was no memory for a
+// saver entry (with one, saver_flush_all() does it). The caller must not hold the saver's locks.
+void pair_retry_direct(void);
 
 // True when nothing can sign in: no companion token in menuconfig (empty or
 // "change-me") and no paired computer.

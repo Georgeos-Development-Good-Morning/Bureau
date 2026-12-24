@@ -30,6 +30,8 @@
 #   only with a speaker), and the set-up screens of sim_net.c: wifi, wifi-scanning, wifi-empty,
 #   wifi-pass, wifi-pass-shown, wifi-pass-empty, wifi-connecting, wifi-fail, wifi-fail-notfound,
 #   wifi-fail-timeout, wifi-hidden, wifi-hidden-empty, wifi-hidden-pass, pair, settings-wifi, settings-pc.
+#   storage-error shows the standalone recovery screen when storage will not mount (of the variables
+#   below it takes only BUREAU_TAP).
 #
 # ---- time ------------------------------------------------------------------------------------
 #   BUREAU_DATE=2026-12-05   the calendar day (default here; unset: today)
@@ -81,7 +83,7 @@
 #   BUREAU_UPDATE=42         the firmware update screen at 42 %
 #   BUREAU_UPDATE_BEFORE=1   an update began and failed earlier (the sheet was built, then hidden), before the
 #                            view opens: the next BUREAU_UPDATE must still show over it
-#   BUREAU_ASK=plain|older|github      the "Allow?" question (BUREAU_ASK_WAIT=ms lets time pass)
+#   BUREAU_ASK=plain|older|long      the "Allow?" question (BUREAU_ASK_WAIT=ms lets time pass)
 #
 # ---- what is on the board ---------------------------------------------------------------------
 #   BUREAU_THEME=midnight|aurora|frost   BUREAU_FACE=digital|analog (Standby's clock)
@@ -181,6 +183,7 @@ shortcuts-notemp                     notemp   shortcuts
 shortcuts-paused                     paused   shortcuts
 shortcuts-unknown                    unknown  shortcuts
 shortcuts-key-gone                   all      shortcuts            BUREAU_DRAG=140,160,140,161 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=shortcut
+shortcuts-handover                   all      shortcuts            BUREAU_DRAG=140,160,140,161 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=handover
 lights-all                           all      lights
 lights-offline                       offline  lights
 lights-bare                          bare     lights
@@ -366,6 +369,7 @@ setup-settings-wifi-bytes            all      settings-wifi        BUREAU_WIFI_B
 setup-settings-pc                    all      settings-pc
 setup-settings-wifi-off              all      settings-wifi        BUREAU_WIFI=off BUREAU_WIFI_SAVED=0
 setup-settings-pc-none               all      settings-pc          BUREAU_PAIRED=0 BUREAU_FP=none
+setup-settings-pc-no-identity        all      settings-pc          BUREAU_PAIRED=0 BUREAU_FP=none BUREAU_DRAG=500,420,500,120
 setup-pair-expired                   all      pair                 BUREAU_PAIR=expired
 setup-pair-locked                    all      pair                 BUREAU_PAIR=locked
 
@@ -532,7 +536,9 @@ shopping-empty-home                  all      home                 BUREAU_SHOP=0
 update-42                            all      home                 BUREAU_UPDATE=42
 ask-plain                            all      home                 BUREAU_ASK=plain
 ask-older                            all      home                 BUREAU_ASK=older
-ask-github                           all      home                 BUREAU_ASK=github
+ask-long                             all      home                 BUREAU_ASK=long
+storage-error                        offline  storage-error
+storage-error-erase                  offline  storage-error        BUREAU_TAP=400,343
 update-over-pair-after-failed-update     all      pair                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
 update-over-wifi-after-failed-update     all      wifi                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
 ask-over-update                      all      home                 BUREAU_UPDATE=42 BUREAU_ASK=plain

@@ -8,7 +8,10 @@
 #include <string.h>
 
 #include "nvs.h"
+#include "pair.h"
 #include "shopping.h"
+#include "settings.h"
+#include "ui.h"
 
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -17,6 +20,13 @@ static int checks;
 static char s_flash[SHOP_STORE_MAX];
 static size_t s_flash_len;
 static int s_writes;
+static int64_t s_hold;
+esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out) { return ESP_FAIL; }
+esp_err_t nvs_get_u32(nvs_handle_t h, const char *key, uint32_t *out) { return ESP_FAIL; }
+esp_err_t nvs_get_i64(nvs_handle_t h, const char *key, int64_t *out) { return ESP_FAIL; }
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) { return ESP_OK; }
+esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value) { return ESP_OK; }
+esp_err_t nvs_set_i64(nvs_handle_t h, const char *key, int64_t value) { s_hold = value; return ESP_OK; }
 static enum { FLASH_OK, FLASH_CLOSED, FLASH_COMMIT_FAILS } s_mode;
 static void (*s_during_write)(void);
 
@@ -34,6 +44,7 @@ esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
 }
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t len)
 {
+    if (strcmp(key, "set_nums") == 0) return ESP_OK;
     s_writes++;
     if (s_during_write) {
         void (*f)(void) = s_during_write;
@@ -114,10 +125,42 @@ static void test_edit_during_a_write(void)
     CHECK(flash_is("0Newer\n"));
 }
 
-int main(void)
+static int s_pair_retries;
+void pair_retry_direct(void) { s_pair_retries++; }
+
+static void test_without_saver(void)
 {
     char buf[SHOP_STORE_MAX];
+    settings_t settings;
+    s_no_mutex = true;
+    settings_load(&settings);
     CHECK(shop_store_load(buf, sizeof(buf)) == 0);
+    CHECK(ui_save_all() == NULL);
+    s_mode = FLASH_CLOSED;
+    save("0First\n");
+    save("0Latest\n");
+    CHECK(!shop_store_flush());
+    CHECK(strcmp(ui_save_all(), "the shopping list") == 0);
+    settings.dnd_hold = 42;
+    settings_save_soon(&settings);
+    CHECK(strcmp(ui_save_all(), "the board's settings") == 0);
+    s_mode = FLASH_COMMIT_FAILS;
+    CHECK(ui_save_all() != NULL);
+    CHECK(flash_is("0Latest\n") && s_hold == 42);  // both tried even though commits failed
+    s_mode = FLASH_OK;
+    CHECK(ui_save_all() == NULL);
+    int writes = s_writes;
+    int retries = s_pair_retries;
+    CHECK(ui_save_all() == NULL && s_writes == writes);
+    CHECK(s_pair_retries == retries + 1);
+    s_no_mutex = false;
+}
+
+int main(void)
+{
+    test_without_saver();
+    char buf[SHOP_STORE_MAX];
+    CHECK(shop_store_load(buf, sizeof(buf)) == 8);
     test_unchanged();
     test_flush();
     test_failed_commit_is_not_trusted();

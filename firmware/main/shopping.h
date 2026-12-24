@@ -53,3 +53,5 @@ void shop_store_save(const char *buf, size_t len);  // may wait a moment to coal
 // Writes a save still waiting, now (before a restart: ui_save_all()). False if it could not be
 // written; it is then still waiting.
 bool shop_store_flush(void);
+// With the display lock held, retry a failed write made without a saver.
+bool shop_store_retry_direct(void);

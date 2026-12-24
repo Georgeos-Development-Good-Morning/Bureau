@@ -57,7 +57,7 @@ static void copy_version(char *dst, size_t cap, const char *src)
 
 oc_req_t oc_request(oc_t *c, uint64_t now, uint32_t peer, const char *id, const char *computer,
                     const char *version, const char *sha256, bool older, bool allow_downgrade,
-                    bool github, bool enabled)
+                    bool enabled)
 {
     expire(c, now);
     bool open = c->state == OC_ASKING || c->state == OC_ALLOWED;
@@ -74,7 +74,6 @@ oc_req_t oc_request(oc_t *c, uint64_t now, uint32_t peer, const char *id, const 
     c->older = older;
     c->allow_downgrade = allow_downgrade;
     c->physically_approved = false;
-    c->github = github;
     memset(c->id, 0, sizeof(c->id));
     strncpy(c->id, id ? id : "", sizeof(c->id) - 1);
     hub_utf8_line(c->computer, sizeof(c->computer), computer);
