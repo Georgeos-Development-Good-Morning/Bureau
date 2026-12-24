@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 
 /// The OS's word on the monitor.
 pub trait Display: Send + Sync {
@@ -36,6 +36,10 @@ impl Feed for DisplayFeed {
         "display"
     }
 
+    fn label(&self) -> &'static str {
+        "Display"
+    }
+
     fn policy(&self) -> Policy {
         Policy::new(Duration::from_secs(1)) // reads one number kept by the OS's callback
     }
@@ -44,12 +48,12 @@ impl Feed for DisplayFeed {
         vec!["display"]
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(self.display.on().map(|on| {
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+        Ok(Reading::of(self.display.on().map(|on| {
             let mut data = Payload::new();
             data.insert("on".into(), on.into());
             data
-        }))
+        })))
     }
 }
 
@@ -77,9 +81,17 @@ mod tests {
     fn nothing_is_sent_until_the_state_is_known() {
         let fake = Arc::new(Fake(Mutex::new(None)));
         let mut feed = DisplayFeed::new(fake.clone());
-        assert_eq!(feed.read(), Ok(None));
+        assert_eq!(
+            feed.round(&bureau_core::feed::Round::default())
+                .map(|r| r.message),
+            Ok(None)
+        );
         *fake.0.lock().unwrap() = Some(false);
-        let sent = feed.read().unwrap().unwrap();
+        let sent = feed
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             serde_json::Value::Object(sent),
             serde_json::json!({"on": false})

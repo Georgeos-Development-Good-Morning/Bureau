@@ -352,10 +352,22 @@ target = "https://x.example/?key=SECRET"
         let i = open_with(text, Some(Arc::new(Runner::default())), Some(mics.clone())).unwrap();
         let mut feed = (i.feeds().remove(0).0)();
         assert_eq!(feed.name(), "mic");
-        assert_eq!(feed.read().unwrap().unwrap()["muted"], false);
+        assert_eq!(
+            feed.round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap()["muted"],
+            false
+        );
         let h = i.handler().unwrap();
         assert_eq!(act(&*h, "mute").await, Ok(()));
-        assert_eq!(feed.read().unwrap().unwrap()["muted"], true);
+        assert_eq!(
+            feed.round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap()["muted"],
+            true
+        );
         assert_eq!(mics.state(), [Some(true)]);
         assert_eq!(caps(&i), ["shortcuts"], "mic adds no capability");
     }

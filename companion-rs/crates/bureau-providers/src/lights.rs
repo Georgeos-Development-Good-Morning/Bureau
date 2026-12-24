@@ -879,6 +879,10 @@ impl bureau_core::feed::Feed for LightsFeed {
         "lights"
     }
 
+    fn label(&self) -> &'static str {
+        "Lights"
+    }
+
     fn policy(&self) -> bureau_core::feed::Policy {
         bureau_core::feed::Policy::new(std::time::Duration::from_secs(1))
     }
@@ -896,12 +900,15 @@ impl bureau_core::feed::Feed for LightsFeed {
         self.lights.start();
     }
 
-    fn read(&mut self) -> Result<Option<bureau_core::feed::Payload>, String> {
-        Ok(Some(self.lights.payload()))
-    }
-
-    fn trouble(&self) -> Option<String> {
-        self.lights.trouble()
+    fn round(
+        &mut self,
+        _round: &bureau_core::feed::Round,
+    ) -> Result<bureau_core::feed::Reading, String> {
+        Ok(bureau_core::feed::Reading {
+            message: Some(self.lights.payload()),
+            trouble: self.lights.trouble(),
+            ..Default::default()
+        })
     }
 }
 
@@ -1295,7 +1302,11 @@ mod tests {
             vec![cfg("a", "govee", "10.0.0.5")],
             Arc::default(),
         )));
-        let read = feed.read().unwrap().unwrap();
+        let read = feed
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         assert_eq!(read["lights"][0]["id"], "a");
         assert_eq!(feed.name(), "lights");
     }

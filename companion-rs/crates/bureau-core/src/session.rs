@@ -613,7 +613,7 @@ mod tests {
     /// When the session ends its feeds are told (each feed's `end()`), not just aborted.
     #[tokio::test(start_paused = true)]
     async fn the_feeds_are_ended_when_the_session_ends() {
-        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
+        use crate::feed::{Feed, FeedSet, Policy, Reading, Round, spec};
         use std::sync::atomic::{AtomicU32, Ordering};
         struct Quiet(Arc<AtomicU32>);
         impl Feed for Quiet {
@@ -626,8 +626,8 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 Vec::new()
             }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
-                Ok(None)
+            fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+                Ok(Reading::default())
             }
             fn end(&mut self) {
                 self.0.fetch_add(1, Ordering::SeqCst);
@@ -654,7 +654,7 @@ mod tests {
     /// unchanged, and the handler never hears of it.
     #[tokio::test(start_paused = true)]
     async fn forgot_makes_the_feeds_send_again_and_is_not_the_handlers() {
-        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
+        use crate::feed::{Feed, FeedSet, Policy, Reading, Round, spec};
         struct Same;
         impl Feed for Same {
             fn name(&self) -> &'static str {
@@ -666,8 +666,8 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 Vec::new()
             }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
-                Ok(json!({"n": 1}).as_object().cloned())
+            fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+                Ok(Reading::of(json!({"n": 1}).as_object().cloned()))
             }
         }
         struct Nothing;
@@ -708,8 +708,8 @@ mod tests {
     /// What each feed is told of the screen: `welcome`'s word, then each `screen`.
     #[tokio::test(start_paused = true)]
     async fn the_feeds_are_told_whether_the_boards_screen_is_on() {
-        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
-        struct Eyes(bool);
+        use crate::feed::{Feed, FeedSet, Policy, Reading, Round, spec};
+        struct Eyes;
         impl Feed for Eyes {
             fn name(&self) -> &'static str {
                 "eyes"
@@ -723,11 +723,8 @@ mod tests {
             fn capabilities(&self) -> Vec<&'static str> {
                 Vec::new()
             }
-            fn screen(&mut self, on: bool) {
-                self.0 = on;
-            }
-            fn read(&mut self) -> Result<Option<Payload>, String> {
-                Ok(json!({"lit": self.0}).as_object().cloned())
+            fn round(&mut self, round: &Round) -> Result<Reading, String> {
+                Ok(Reading::of(json!({"lit": round.lit}).as_object().cloned()))
             }
         }
         struct Nothing;
@@ -769,7 +766,7 @@ mod tests {
                 let _ = server.close(None).await;
                 said
             });
-            let feeds = FeedSet::new(vec![spec(|| Box::new(Eyes(true)))]);
+            let feeds = FeedSet::new(vec![spec(|| Box::new(Eyes))]);
             let extras = Extras::new(None, Arc::new(Nothing));
             let result = run(client, hello_msg(), "tok-en-value", feeds, extras).await;
             assert_eq!(result.end, End::Closed);

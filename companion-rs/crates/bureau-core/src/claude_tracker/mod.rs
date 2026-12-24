@@ -43,7 +43,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::ActionError;
 use crate::claude::{WINDOWS, Window, refuse_link, spool_dir};
-use crate::feed::{Feed, Payload, Policy};
+use crate::feed::{Again, Feed, Payload, Policy, Reading, Round};
 use crate::protocol::Welcome;
 
 /// Rows on the board.
@@ -650,6 +650,10 @@ impl Feed for ClaudeFeed {
         "claude"
     }
 
+    fn label(&self) -> &'static str {
+        "Claude"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             always: true,
@@ -665,12 +669,12 @@ impl Feed for ClaudeFeed {
         self.claude.lock().resend();
     }
 
-    fn resend(&mut self) {
-        self.claude.lock().resend();
-    }
-
-    fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(self.claude.lock().report(crate::claude::now_seconds()))
+    fn round(&mut self, round: &Round) -> Result<Reading, String> {
+        let mut claude = self.claude.lock();
+        if round.again != Again::No {
+            claude.resend();
+        }
+        Ok(Reading::of(claude.report(crate::claude::now_seconds())))
     }
 }
 
@@ -1010,7 +1014,12 @@ mod tests {
         assert_eq!(feed.name(), "claude");
         assert_eq!(feed.capabilities(), ["claude"]);
         assert!(feed.policy().always);
-        assert!(feed.read().unwrap().is_some());
+        assert!(
+            feed.round(&crate::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .is_some()
+        );
         // a permission request written just now is applied and alerts at once
         let now = crate::claude::now_seconds();
         emit(
@@ -1023,9 +1032,19 @@ mod tests {
         assert_eq!(alerts.sessions, [(SID.to_string(), State::Permission)]);
         assert!(!alerts.usage);
         assert!(claude.poll().is_empty(), "once");
-        let data = feed.read().unwrap().unwrap();
+        let data = feed
+            .round(&crate::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         assert_eq!(data["sessions"][0]["state"], "permission");
-        assert!(feed.read().unwrap().is_none(), "nothing new");
+        assert!(
+            feed.round(&crate::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .is_none(),
+            "nothing new"
+        );
         feed.begin(&Welcome {
             firmware: None,
             art_max: None,
@@ -1033,7 +1052,10 @@ mod tests {
             trial: None,
         });
         assert!(
-            feed.read().unwrap().is_some(),
+            feed.round(&crate::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .is_some(),
             "a new connection hears it again"
         );
     }

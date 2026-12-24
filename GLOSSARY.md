@@ -156,7 +156,7 @@ _Avoid_: test case, shot, sweep entry
 ### In the companion
 
 **Feed**:
-One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself.
+One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself. Each round is one call (`Feed::round`): told whether the board's screen is lit and why it must send again (an action's refresh, the board's `forgot`), it answers with a `Reading`: the message, frames to follow it, when to come back, its trouble and a few words for the Status page, which also shows the feed under its own `label`.
 _Avoid_: poller, loop, integration, provider
 
 **Integration**:

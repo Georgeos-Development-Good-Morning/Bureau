@@ -7,7 +7,7 @@ use bureau_core::actions::{ActionError, MediaCommand, Repeat};
 use bureau_core::art;
 use bureau_core::board_slots;
 use bureau_core::cover::{Cover, CoverSignal};
-use bureau_core::feed::{Feed, Outgoing, Payload, Policy, Refresher};
+use bureau_core::feed::{Again, Feed, Outgoing, Payload, Policy, Reading, Refresher, Round};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
 use bureau_core::text::printable;
@@ -280,21 +280,20 @@ pub struct MediaFeed {
     reads: MediaReads,
     cover: Cover,
     state: MediaState,
-    /// A cover to send: after this round, or once the board's screen is lit again.
+    /// A cover to send: after this round, or once the board's screen is lit again (in the dark
+    /// covers wait: 248 KB each, and over weak Wi-Fi a run of them stalled the board's web
+    /// server, for a picture nobody sees).
     frame: Option<Vec<u8>>,
-    /// The board's screen is lit. In the dark covers wait: 248 KB each, and over weak Wi-Fi a
-    /// run of them stalled the board's web server, for a picture nobody sees.
-    lit: bool,
     art_timeout: Duration,
     /// What the board was last given, and when: the board's count of the position continues from it.
     sent: Option<(Payload, Instant)>,
     /// The last reading said a track is playing (decides how soon to look again).
     playing: bool,
-    /// For the lyrics: published by `after`, once something has been sent this session.
+    /// For the lyrics: what the board was given, published once something has been sent this
+    /// session.
     shared: MediaSent,
+    /// This round's reading, published to `shared` once its message is queued (`sent`).
     read_now: Option<SentMedia>,
-    /// The last reading was not sent because the board already shows it.
-    held_back: bool,
     /// The lyrics feed's: the board drops its lyrics with the track, so after a `forgot` they
     /// are said again once `media` has gone.
     lyrics: Option<Refresher>,
@@ -348,13 +347,11 @@ impl MediaFeed {
             cover: Cover::new(signal),
             state,
             frame: None,
-            lit: true,
             art_timeout: ART_TIMEOUT,
             sent: None,
             playing: false,
             shared: MediaSent::default(),
             read_now: None,
-            held_back: false,
             lyrics: None,
             forgotten: false,
         }
@@ -390,10 +387,13 @@ impl Feed for MediaFeed {
     fn name(&self) -> &'static str {
         "media"
     }
+    fn label(&self) -> &'static str {
+        "Music"
+    }
     fn policy(&self) -> Policy {
-        // read() may wait for the player (6 s) and for its cover (12 s): the runner's limit is above that.
+        // A round may wait for the player (6 s) and for its cover (12 s): the runner's limit is above that.
         // `always`: this feed holds back what the board already shows itself (see
-        // `board_already_shows`), so the runner must send whatever `read` returns, even if it
+        // `board_already_shows`), so the runner must send whatever a round returns, even if it
         // equals the last message (a seek back to the same position).
         Policy {
             timeout: Duration::from_secs(25),
@@ -401,17 +401,6 @@ impl Feed for MediaFeed {
             dark: Some(PLAYING_POLL),
             ..Policy::new(PLAYING_POLL)
         }
-    }
-    fn pace(&self) -> Option<Duration> {
-        (!self.playing).then_some(IDLE_POLL)
-    }
-    fn resend(&mut self) {
-        self.sent = None;
-    }
-    fn forgot(&mut self) {
-        self.resend();
-        self.forgotten = true;
-        self.cover.forget(); // the board dropped the cover too: it comes again with the reading
     }
     fn end(&mut self) {
         // No session: the player is not asked, the cover and the player's thread are let go.
@@ -430,12 +419,17 @@ impl Feed for MediaFeed {
         self.shared.set(None);
         self.cover.begin(welcome.art_max);
     }
-    fn screen(&mut self, on: bool) {
-        self.lit = on;
-    }
-    fn read(&mut self) -> Result<Option<Payload>, String> {
+    fn round(&mut self, round: &Round) -> Result<Reading, String> {
+        match round.again {
+            Again::No => {}
+            Again::Asked => self.sent = None,
+            Again::Forgot => {
+                self.sent = None;
+                self.forgotten = true;
+                self.cover.forget(); // the board dropped the cover too: it comes again with the reading
+            }
+        }
         self.read_now = None;
-        self.held_back = false;
         let np = locked(&self.reads.now).poll(MEDIA_TIMEOUT)?;
         // `position_s: 0` is sent (Python leaves a zero position out): a deliberate change, the
         // board shows 0:00 for a track that has just begun instead of an unknown position.
@@ -478,36 +472,53 @@ impl Feed for MediaFeed {
         {
             payload.insert("accent".into(), accent.clone().into());
         }
+        let titled = payload
+            .get("title")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.is_empty());
+        let detail = Some(
+            match (np.playing, titled) {
+                (true, _) => "Playing",
+                (false, true) => "Paused",
+                (false, false) => "Nothing playing",
+            }
+            .to_string(),
+        );
+        // In the dark the cover waits for the screen to light (`dark` in the policy brings the
+        // round that sends it).
+        let frames = if round.lit {
+            self.frame
+                .take()
+                .map(Outgoing::Binary)
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let next = (!self.playing).then_some(IDLE_POLL);
         let now = Instant::now();
-        if self
+        let message = if self
             .sent
             .as_ref()
             .is_some_and(|sent| board_already_shows(sent, &payload, now))
         {
-            self.held_back = true;
-            return Ok(None);
-        }
-        self.sent = Some((payload.clone(), now));
-        Ok(Some(payload))
-    }
-    fn after(&mut self) -> Vec<Outgoing> {
-        // A reading the board already shows (nothing to send) refreshes the lyrics' view here; one
-        // that is sent counts only once its message is queued (`sent`), so the lyrics can never
-        // run ahead of the `media` message.
-        if self.held_back
-            && self.sent.is_some()
-            && let Some(read) = self.read_now.take()
-        {
-            self.shared.set(Some(read));
-        }
-        if !self.lit {
-            return Vec::new();
-        }
-        self.frame
-            .take()
-            .map(Outgoing::Binary)
-            .into_iter()
-            .collect()
+            // Nothing to send, so nothing waits for a message: the lyrics' view moves on now (one
+            // that is sent moves on only once queued, `sent`, so it never runs ahead of it).
+            if let Some(read) = self.read_now.take() {
+                self.shared.set(Some(read));
+            }
+            None
+        } else {
+            self.sent = Some((payload.clone(), now));
+            Some(payload)
+        };
+        Ok(Reading {
+            message,
+            frames,
+            next,
+            detail,
+            trouble: None,
+        })
     }
     fn sent(&mut self) {
         if let Some(read) = self.read_now.take() {
@@ -526,6 +537,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Mutex;
+
+    /// One round with the screen lit or not: its message and its frames.
+    fn turn(f: &mut MediaFeed, lit: bool, again: Again) -> (Option<Payload>, Vec<Outgoing>) {
+        let r = f.round(&Round { lit, again }).unwrap();
+        (r.message, r.frames)
+    }
+
+    /// One round with the screen lit: its message.
+    fn read(f: &mut MediaFeed) -> Option<Payload> {
+        turn(f, true, Again::No).0
+    }
 
     #[test]
     fn the_app_name_comes_from_the_aumid() {
@@ -599,18 +621,18 @@ mod tests {
             screen_on: true,
             trial: None,
         });
-        let payload = f.read().unwrap().unwrap();
+        let (payload, frames) = turn(&mut f, true, Again::No);
+        let payload = payload.unwrap();
         assert_eq!(payload["title"], json!("Song"));
         assert_eq!(payload["accent"], json!("#1EBF57"));
-        let frames = f.after();
         assert_eq!(frames.len(), 1);
         let Outgoing::Binary(bytes) = &frames[0] else {
             panic!()
         };
         assert!(bytes.starts_with(b"BA") && bytes.len() == 8 + 352 * 352 * 2);
         // the same track again: nothing to send, no new frame
-        assert!(f.read().unwrap().is_none());
-        assert!(f.after().is_empty());
+        let (payload, frames) = turn(&mut f, true, Again::No);
+        assert!(payload.is_none() && frames.is_empty());
     }
 
     /// While the board is dark the words go out but the cover waits; the last one goes on waking.
@@ -628,31 +650,30 @@ mod tests {
         };
         let (mut f, fake) = feed(playing("One"), Some(png()));
         f.begin(&welcome);
-        f.screen(false);
-        let payload = f.read().unwrap().unwrap();
+        let (payload, frames) = turn(&mut f, false, Again::No);
+        let payload = payload.unwrap();
         assert_eq!(payload["title"], json!("One"));
         assert_eq!(payload["accent"], json!("#1EBF57"), "known already");
-        assert!(f.after().is_empty(), "the cover is held");
+        assert!(frames.is_empty(), "the cover is held");
         // Another track, still dark: its cover replaces the one held, and outlasts quiet rounds.
         *fake.now.lock().unwrap() = playing("Two");
-        assert_eq!(f.read().unwrap().unwrap()["title"], json!("Two"));
-        assert!(f.after().is_empty());
-        assert!(f.read().unwrap().is_none() && f.after().is_empty());
+        let (payload, frames) = turn(&mut f, false, Again::No);
+        assert_eq!(payload.unwrap()["title"], json!("Two"));
+        assert!(frames.is_empty());
+        let (payload, frames) = turn(&mut f, false, Again::No);
+        assert!(payload.is_none() && frames.is_empty());
         // Awake: one cover, once, though there is no news about the track.
-        f.screen(true);
-        assert!(f.read().unwrap().is_none());
-        assert!(full(f.after()), "the held cover");
-        assert!(f.read().unwrap().is_none() && f.after().is_empty());
+        let (payload, frames) = turn(&mut f, true, Again::No);
+        assert!(payload.is_none());
+        assert!(full(frames), "the held cover");
+        let (payload, frames) = turn(&mut f, true, Again::No);
+        assert!(payload.is_none() && frames.is_empty());
 
         // The session ends with one held: the next session starts from its own.
-        f.screen(false);
         *fake.now.lock().unwrap() = playing("Three");
-        f.read().unwrap();
-        assert!(f.after().is_empty());
+        assert!(turn(&mut f, false, Again::No).1.is_empty());
         f.begin(&welcome);
-        f.screen(true);
-        f.read().unwrap();
-        assert!(full(f.after()), "one cover, not two");
+        assert!(full(turn(&mut f, true, Again::No).1), "one cover, not two");
     }
 
     #[test]
@@ -670,11 +691,12 @@ mod tests {
             screen_on: true,
             trial: None,
         });
-        let payload = f.read().unwrap().unwrap();
-        assert_eq!(Value::Object(payload), json!({"playing": false}));
-        assert_eq!(f.after().len(), 1, "the blank cover");
-        assert!(f.read().unwrap().is_none(), "unchanged: not sent again");
-        assert!(f.after().is_empty());
+        let (payload, frames) = turn(&mut f, true, Again::No);
+        assert_eq!(Value::Object(payload.unwrap()), json!({"playing": false}));
+        assert_eq!(frames.len(), 1, "the blank cover");
+        let (payload, frames) = turn(&mut f, true, Again::No);
+        assert!(payload.is_none(), "unchanged: not sent again");
+        assert!(frames.is_empty());
     }
 
     fn at(position_s: i64) -> Payload {
@@ -748,20 +770,19 @@ mod tests {
             screen_on: true,
             trial: None,
         });
-        assert!(f.read().unwrap().is_some(), "the first reading");
+        assert!(read(&mut f).is_some(), "the first reading");
         // a second later the player says 11: the board counted that itself
         fake.now.lock().unwrap().position_s = Some(11);
-        assert!(f.read().unwrap().is_none());
+        assert!(read(&mut f).is_none());
         // a seek in the player
         fake.now.lock().unwrap().position_s = Some(120);
-        assert_eq!(f.read().unwrap().unwrap()["position_s"], json!(120));
+        assert_eq!(read(&mut f).unwrap()["position_s"], json!(120));
         // an action asked for a refresh: sent although nothing changed
-        f.resend();
-        assert!(f.read().unwrap().is_some());
-        assert!(f.read().unwrap().is_none());
+        assert!(turn(&mut f, true, Again::Asked).0.is_some());
+        assert!(read(&mut f).is_none());
         // a pause
         fake.now.lock().unwrap().playing = false;
-        assert_eq!(f.read().unwrap().unwrap()["playing"], json!(false));
+        assert_eq!(read(&mut f).unwrap()["playing"], json!(false));
     }
 
     #[test]
@@ -773,23 +794,35 @@ mod tests {
             screen_on: true,
             trial: None,
         });
-        let covers = |f: &mut MediaFeed| {
-            f.read().unwrap();
-            f.after()
+        let covers = |f: &mut MediaFeed, again| {
+            turn(f, true, again)
+                .1
                 .into_iter()
                 .filter(|o| matches!(o, Outgoing::Binary(_)))
                 .count()
         };
-        assert_eq!(covers(&mut f), 1);
-        assert_eq!(covers(&mut f), 0);
-        f.resend(); // an action's refresh: the reading, not the cover
-        assert_eq!(covers(&mut f), 0);
-        f.forgot();
+        assert_eq!(covers(&mut f, Again::No), 1);
+        assert_eq!(covers(&mut f, Again::No), 0);
+        // an action's refresh: the reading, not the cover
+        assert_eq!(covers(&mut f, Again::Asked), 0);
+        let (payload, frames) = turn(&mut f, true, Again::Forgot);
         assert!(
-            f.read().unwrap().is_some(),
+            payload.is_some(),
             "the reading is sent whatever the board shows"
         );
-        assert_eq!(f.after().len(), 1, "and the cover");
+        assert_eq!(frames.len(), 1, "and the cover");
+    }
+
+    #[test]
+    fn the_status_page_detail_is_playing_paused_or_nothing() {
+        let (mut f, fake) = feed(playing("Song"), None);
+        assert_eq!(f.label(), "Music");
+        let detail = |f: &mut MediaFeed| f.round(&Round::default()).unwrap().detail;
+        assert_eq!(detail(&mut f).as_deref(), Some("Playing"));
+        fake.now.lock().unwrap().playing = false;
+        assert_eq!(detail(&mut f).as_deref(), Some("Paused"));
+        *fake.now.lock().unwrap() = NowPlaying::default();
+        assert_eq!(detail(&mut f).as_deref(), Some("Nothing playing"));
     }
 
     #[test]
@@ -797,11 +830,10 @@ mod tests {
         let (mut f, fake) = feed(NowPlaying::default(), None);
         assert_eq!(f.policy().period, PLAYING_POLL);
         assert!(f.policy().always, "this feed decides what is sent");
-        f.read().unwrap();
-        assert_eq!(f.pace(), Some(IDLE_POLL));
+        let next = |f: &mut MediaFeed| f.round(&Round::default()).unwrap().next;
+        assert_eq!(next(&mut f), Some(IDLE_POLL));
         *fake.now.lock().unwrap() = playing("Song");
-        f.read().unwrap();
-        assert_eq!(f.pace(), None, "playing: the policy's period");
+        assert_eq!(next(&mut f), None, "playing: the policy's period");
     }
 
     #[test]
@@ -814,12 +846,12 @@ mod tests {
             trial: None,
         };
         f.begin(&welcome);
-        assert!(f.read().unwrap().is_some());
+        assert!(read(&mut f).is_some());
         assert!(locked(&f.reads.now).is_running());
         f.end();
         assert!(!locked(&f.reads.now).is_running() && !locked(&f.reads.art).is_running());
         f.begin(&welcome);
-        assert!(f.read().unwrap().is_some(), "a new session starts afresh");
+        assert!(read(&mut f).is_some(), "a new session starts afresh");
         assert!(locked(&f.reads.now).is_running());
     }
 
@@ -867,11 +899,11 @@ mod tests {
         });
         let mut f = MediaFeed::new(slow.clone(), CoverSignal::new(), MediaState::default())
             .with_art_timeout(Duration::from_millis(50));
-        let a = f.read().unwrap().unwrap();
+        let a = read(&mut f).unwrap();
         assert_eq!(a.get("accent"), None, "A's cover did not arrive in time");
         std::thread::sleep(Duration::from_millis(450)); // A's cover is now sitting there, late
         *slow.now.lock().unwrap() = playing("B");
-        let b = f.read().unwrap().unwrap();
+        let b = read(&mut f).unwrap();
         assert_eq!(b["title"], json!("B"));
         let accent = b["accent"].as_str().expect("B's own cover").to_string();
         assert_ne!(accent, "#1EBF57", "A's green is not B's accent");
@@ -905,7 +937,7 @@ mod tests {
             art: None,
         });
         let mut f = MediaFeed::new(fake, CoverSignal::new(), state.clone());
-        f.read().unwrap();
+        read(&mut f);
         let seen = state.snapshot();
         assert_eq!(
             (seen.get("duration_s"), seen.get("can_seek")),
@@ -924,7 +956,7 @@ mod tests {
         });
         let mut f = MediaFeed::new(fake, CoverSignal::new(), MediaState::default())
             .with_sent(shared.clone());
-        assert!(f.read().unwrap().is_some());
+        assert!(read(&mut f).is_some());
         f.sent();
         let album = shared.get().unwrap().album.unwrap();
         assert!(album.len() <= MAX_ALBUM_BYTES && album.starts_with("A[2J"));
@@ -952,9 +984,8 @@ mod tests {
             trial: None,
         });
         assert_eq!(shared.get(), None, "nothing sent yet");
-        assert!(f.read().unwrap().is_some());
-        // the message is not queued yet: not counted, whatever `after` does
-        f.after();
+        assert!(read(&mut f).is_some());
+        // the message is not queued yet: not counted
         assert_eq!(shared.get(), None);
         f.sent();
         let got = shared.get().expect("sent");
@@ -972,8 +1003,7 @@ mod tests {
         );
         // the board already shows the next reading: nothing is sent, and it is still counted
         std::thread::sleep(Duration::from_millis(5));
-        assert!(f.read().unwrap().is_none());
-        f.after();
+        assert!(read(&mut f).is_none());
         assert!(
             shared.get().unwrap().at > got.at,
             "the newer reading's time"

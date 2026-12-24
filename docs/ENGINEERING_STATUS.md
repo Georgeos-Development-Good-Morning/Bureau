@@ -54,6 +54,16 @@ The companion's tests, fmt and clippy; nothing here has met the board.
   (`shortcut_entries`), which sections are written (`sections`, `has_section`) and the Claude
   folders (`ClaudeConfig::from_config(&Config, dir)`) are asked of the config; `light_layout::of_rest`
   and `lights::lights` are crate-only. No behaviour change.
+- **A feed's round is one call** (`Feed::round(&Round) -> Result<Reading, String>`): `Round` says
+  whether the screen is lit and why the reading must go again (`Again::Asked` for an action's
+  refresh, `Again::Forgot` for the board's `forgot`); `Reading` carries the message, the frames
+  after it, the next wait, the trouble and the Status page's detail. Gone from the trait: `screen`,
+  `read`, `after`, `pace`, `trouble`, `resend`, `forgot` (14 methods to 8: name, label, policy,
+  capabilities, begin, round, sent, remembered, end); from `MediaFeed`: `lit` and `held_back`;
+  from core: `telemetry::describe` (the media feed says "Playing") and `standing::feed_label`
+  (each feed's `label`). A refresh and a `forgot` are now told to the next round, which starts
+  at once as before; a failed round keeps the feed's last pace. The runner calls four hooks
+  under `caught` (begin, sent, remembered, end) instead of nine.
 
 ## Fixes from the review of `main...dev` (2026-12-24)
 

@@ -174,7 +174,11 @@ mod tests {
         assert!(feed.is_some() && built);
         use bureau_core::feed::Feed;
         let mut f = CountdownsFeed::new(dates.source.clone());
-        let p = f.read().unwrap().unwrap();
+        let p = f
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         let event = &p["events"][0];
         assert_eq!(
             (event["title"].as_str(), event["date"].as_str()),

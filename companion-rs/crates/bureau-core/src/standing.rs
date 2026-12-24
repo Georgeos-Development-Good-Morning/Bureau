@@ -102,26 +102,6 @@ impl Standing {
     }
 }
 
-/// The name a feed has on the Status page. A feed this does not know keeps its own name.
-pub fn feed_label(name: &str) -> String {
-    match name {
-        "stats" => "This PC",
-        "media" => "Music",
-        "lights" => "Lights",
-        "claude" => "Claude",
-        "transit" => "Transit",
-        "github" => "GitHub",
-        "uptime" => "Websites",
-        "countdowns" => "Countdowns",
-        "lyrics" => "Lyrics",
-        "internet" => "Internet",
-        "mic" => "Microphone",
-        "display" => "Display",
-        other => other,
-    }
-    .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,27 +122,6 @@ mod tests {
             Standing::of_gate(RunState::Running, "").severity,
             Severity::Working
         );
-    }
-
-    #[test]
-    fn every_feed_has_a_label_and_an_unknown_one_keeps_its_name() {
-        for name in [
-            "stats",
-            "media",
-            "lights",
-            "claude",
-            "transit",
-            "github",
-            "uptime",
-            "countdowns",
-            "lyrics",
-            "internet",
-            "mic",
-            "display",
-        ] {
-            assert_ne!(feed_label(name), name, "{name}");
-        }
-        assert_eq!(feed_label("something-new"), "something-new");
     }
 
     #[test]

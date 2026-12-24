@@ -402,7 +402,11 @@ mod tests {
         let sessions: Vec<_> = (0..3)
             .map(|_| {
                 let mut feed = (m.feeds()[0].0)();
-                std::thread::spawn(move || feed.read().map(|_| ()))
+                std::thread::spawn(move || {
+                    feed.round(&bureau_core::feed::Round::default())
+                        .map(|r| r.message)
+                        .map(|_| ())
+                })
             })
             .collect();
         std::thread::sleep(Duration::from_millis(200));

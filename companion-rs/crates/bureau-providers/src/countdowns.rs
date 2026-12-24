@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::board_slots;
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -466,6 +466,10 @@ impl Feed for CountdownsFeed {
         "countdowns"
     }
 
+    fn label(&self) -> &'static str {
+        "Countdowns"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             timeout: FEED_TIMEOUT,
@@ -479,16 +483,16 @@ impl Feed for CountdownsFeed {
         self.source.capabilities()
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(Some(self.source.read()))
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+        Ok(Reading {
+            message: Some(self.source.read()),
+            trouble: self.source.failing(),
+            ..Reading::default()
+        })
     }
 
     fn remembered(&mut self, _last: &Payload) -> Payload {
         self.source.remembered()
-    }
-
-    fn trouble(&self) -> Option<String> {
-        self.source.failing()
     }
 }
 

@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use bureau_core::feed::{Feed, Payload, Policy, log_troubles};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round, log_troubles};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
 use serde_json::{Value, json};
@@ -390,6 +390,9 @@ impl Feed for StatsFeed {
     fn name(&self) -> &'static str {
         "stats"
     }
+    fn label(&self) -> &'static str {
+        "This PC"
+    }
     fn policy(&self) -> Policy {
         // One second, and not slower, for two rules of the board (the protocol cannot say which
         // page is shown, so the cadence must suit the busiest one):
@@ -426,8 +429,8 @@ impl Feed for StatsFeed {
             inner.primed_at = Some(Instant::now());
         }
     }
-    fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(Some(self.lock().read()))
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
+        Ok(Reading::of(Some(self.lock().read())))
     }
     fn end(&mut self) {
         // No board, no readings: the sources' threads end (nothing is polled, nothing is
@@ -588,10 +591,18 @@ pub(crate) mod tests {
             }
             cpu(5.0)
         })]);
-        let first = feed.read().unwrap().unwrap();
+        let first = feed
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap();
         assert_eq!(Value::Object(first)["cpu"]["load"], json!(5.0));
         let t0 = std::time::Instant::now();
-        let second = feed.read().unwrap().unwrap(); // the slow read: the last good numbers
+        let second = feed
+            .round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap()
+            .unwrap(); // the slow read: the last good numbers
         assert!(
             t0.elapsed() < Duration::from_millis(1300),
             "{:?}",
@@ -614,17 +625,32 @@ pub(crate) mod tests {
         let c = clock.clone();
         feed.set_clock(Box::new(move || *c.lock().unwrap()));
         assert_eq!(
-            Value::Object(feed.read().unwrap().unwrap())["cpu"]["load"],
+            Value::Object(
+                feed.round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap()
+                    .unwrap()
+            )["cpu"]["load"],
             json!(5.0)
         );
         // the source fails now, but its last numbers still count for 10 s
         assert_eq!(
-            Value::Object(feed.read().unwrap().unwrap())["cpu"]["load"],
+            Value::Object(
+                feed.round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap()
+                    .unwrap()
+            )["cpu"]["load"],
             json!(5.0)
         );
         *clock.lock().unwrap() += Duration::from_secs(11);
         assert_eq!(
-            Value::Object(feed.read().unwrap().unwrap()),
+            Value::Object(
+                feed.round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap()
+                    .unwrap()
+            ),
             json!({"cpu": {"load": null, "temp": null}})
         );
     }
@@ -640,7 +666,12 @@ pub(crate) mod tests {
         };
         let mut feed = StatsFeed::new(vec![source(|| cpu(1.0)), source(move || gpu)]);
         assert_eq!(feed.capabilities(), vec!["stats.cpu", "stats.cpu"]);
-        let data = Value::Object(feed.read().unwrap().unwrap());
+        let data = Value::Object(
+            feed.round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap(),
+        );
         assert_eq!(data["cpu"]["load"], json!(1.0));
         assert_eq!(data["gpu"]["load"], json!(61.0));
         assert!(feed.policy().always && feed.policy().steady);
@@ -659,8 +690,12 @@ pub(crate) mod tests {
         })]);
         let (mut a, mut b) = (one.clone(), one);
         assert_eq!(a.capabilities(), b.capabilities());
-        a.read().unwrap();
-        b.read().unwrap();
+        a.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap();
+        b.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap();
         assert_eq!(
             *reads.lock().unwrap(),
             2,
@@ -693,7 +728,12 @@ pub(crate) mod tests {
         // a first session: no baseline round (the sources prime themselves when opened)
         feed.begin(&welcome);
         assert_eq!(
-            Value::Object(feed.read().unwrap().unwrap())["cpu"]["load"],
+            Value::Object(
+                feed.round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap()
+                    .unwrap()
+            )["cpu"]["load"],
             json!(3.0)
         );
         assert_eq!(*reads.lock().unwrap(), 1);
@@ -710,13 +750,20 @@ pub(crate) mod tests {
         // the next session: one reading for the baseline, then the real first one
         feed.begin(&welcome);
         assert_eq!(
-            Value::Object(feed.read().unwrap().unwrap())["cpu"]["load"],
+            Value::Object(
+                feed.round(&bureau_core::feed::Round::default())
+                    .map(|r| r.message)
+                    .unwrap()
+                    .unwrap()
+            )["cpu"]["load"],
             json!(3.0)
         );
         assert_eq!(*reads.lock().unwrap(), 3, "baseline + first reading");
         assert_eq!(threads_running(&feed), 1);
         // and from then on it is one reading a round again
-        feed.read().unwrap();
+        feed.round(&bureau_core::feed::Round::default())
+            .map(|r| r.message)
+            .unwrap();
         assert_eq!(*reads.lock().unwrap(), 4);
     }
 
@@ -739,7 +786,12 @@ pub(crate) mod tests {
         assert_eq!(feed.capabilities().len(), 2, "its capability joined");
         // and it is read like the others
         let mut f = feed.clone();
-        let data = Value::Object(f.read().unwrap().unwrap());
+        let data = Value::Object(
+            f.round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap(),
+        );
         assert_eq!(data["gpu"]["load"], json!(40.0));
         // settling again changes nothing
         feed.settle(Duration::from_millis(10));
@@ -786,7 +838,13 @@ pub(crate) mod tests {
     #[test]
     fn nothing_to_read_is_an_empty_heartbeat() {
         let mut feed = StatsFeed::new(vec![]);
-        assert!(feed.read().unwrap().unwrap().is_empty());
+        assert!(
+            feed.round(&bureau_core::feed::Round::default())
+                .map(|r| r.message)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

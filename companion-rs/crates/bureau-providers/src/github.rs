@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::board_slots::{self, fit_printable};
-use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::feed::{Feed, Payload, Policy, Reading, Round};
 use bureau_core::secrets::Token;
 use bureau_core::text::printable;
 use serde::Deserialize;
@@ -885,6 +885,10 @@ impl Feed for GithubFeed {
         "github"
     }
 
+    fn label(&self) -> &'static str {
+        "GitHub"
+    }
+
     fn policy(&self) -> Policy {
         Policy {
             timeout: FEED_TIMEOUT,
@@ -902,10 +906,14 @@ impl Feed for GithubFeed {
         }
     }
 
-    fn read(&mut self) -> Result<Option<Payload>, String> {
+    fn round(&mut self, _round: &Round) -> Result<Reading, String> {
         let payload = self.source.read();
         self.aged_at = self.source.clock.mono();
-        Ok(Some(payload))
+        Ok(Reading {
+            message: Some(payload),
+            trouble: self.source.trouble(),
+            ..Reading::default()
+        })
     }
 
     /// The last message with its ages grown by the time since: the board counts on from the
@@ -916,10 +924,6 @@ impl Feed for GithubFeed {
         let mut now = last.clone();
         now.values_mut().for_each(|v| grow_ages(v, by as u64));
         now
-    }
-
-    fn trouble(&self) -> Option<String> {
-        self.source.trouble()
     }
 }
 

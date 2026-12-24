@@ -11,7 +11,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::board_info::BoardReport;
-use crate::standing::{Standing, feed_label};
+use crate::standing::Standing;
 use crate::telemetry::Snapshot;
 use crate::text::printable;
 
@@ -160,7 +160,7 @@ pub fn status(i: StatusInput<'_>) -> StatusView {
             .feeds
             .into_iter()
             .map(|f| FeedView {
-                label: feed_label(&f.name),
+                label: f.label,
                 name: f.name,
                 last_ok_age_s: f.last_ok_age_s,
                 error: f.error,
@@ -277,6 +277,7 @@ mod tests {
             firmware: Some("9.9.9".into()),
             feeds: vec![crate::telemetry::FeedSnapshot {
                 name: "stats".into(),
+                label: "This PC".into(),
                 last_ok_age_s: Some(1),
                 error: None,
                 detail: None,
