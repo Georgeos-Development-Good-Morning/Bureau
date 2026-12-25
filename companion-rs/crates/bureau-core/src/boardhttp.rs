@@ -2,11 +2,13 @@
 //! certificate alone (the rustls config of `tls::client_config`, handed over whole), the fixed
 //! name `bureau-board.invalid` resolved to the board's address by hand so the name checked is
 //! always the pinned one, the token in `X-Bureau-Token`, no redirects followed, no proxy.
+//! A name that stops resolving between two requests doesn't lose the board: the address it last
+//! answered from is used (the pinned certificate still decides who it is).
 //! Handed out by the Board link (`BoardLink::http`), which reads the credentials for it; every
 //! failure is a `LinkError`.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
@@ -33,6 +35,8 @@ pub struct BoardHttp {
     host: String,
     port: u16,
     creds: Credentials,
+    /// Where the board last answered, with its pinned certificate.
+    answered_at: Arc<Mutex<Vec<SocketAddr>>>,
 }
 
 fn clean(text: &str) -> bool {
@@ -58,6 +62,7 @@ impl BoardHttp {
             host: host.to_string(),
             port,
             creds,
+            answered_at: Arc::default(),
         }
     }
 
@@ -130,7 +135,8 @@ impl BoardHttp {
     ) -> Result<Reply, LinkError> {
         let method = Self::check(method, path, headers)?;
         let has_body = !body.is_empty() || method == Method::POST;
-        let client = self.client(limit).await?;
+        let addrs = self.addresses().await?;
+        let client = self.client(&addrs, limit)?;
         let url = format!("https://{}:{}{path}", tls::SERVER_NAME, self.port);
         let mut req = client
             .request(method, url)
@@ -175,6 +181,9 @@ impl BoardHttp {
         while let Ok(n) = rx.try_recv() {
             progress(n);
         }
+        if outcome.is_ok() {
+            *self.answered_at.lock().unwrap() = addrs;
+        }
         outcome
     }
 
@@ -202,13 +211,19 @@ impl BoardHttp {
             .await
     }
 
-    /// A client for one exchange: the pinned TLS config, the fixed name, no proxy, no redirects,
-    /// no connection kept.
-    async fn client(&self, limit: Duration) -> Result<Client, LinkError> {
-        let bare = link::bare(&self.host).to_string();
+    /// The board's addresses: looked up now, or where it last answered when the lookup fails
+    /// (an mDNS name can be lost for a moment, between the Allow and the image too).
+    async fn addresses(&self) -> Result<Vec<SocketAddr>, LinkError> {
+        self.look_up().await.or_else(|e| {
+            let known = self.answered_at.lock().unwrap().clone();
+            if known.is_empty() { Err(e) } else { Ok(known) }
+        })
+    }
+
+    async fn look_up(&self) -> Result<Vec<SocketAddr>, LinkError> {
         let addrs: Vec<SocketAddr> = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            tokio::net::lookup_host((bare.as_str(), self.port)),
+            tokio::net::lookup_host((link::bare(&self.host), self.port)),
         )
         .await
         .map_err(|_| LinkError::Timeout)?
@@ -217,11 +232,17 @@ impl BoardHttp {
         if addrs.is_empty() {
             return Err(LinkError::Unreachable("no address for the board".into()));
         }
+        Ok(addrs)
+    }
+
+    /// A client for one exchange: the pinned TLS config, the fixed name, no proxy, no redirects,
+    /// no connection kept.
+    fn client(&self, addrs: &[SocketAddr], limit: Duration) -> Result<Client, LinkError> {
         let config = tls::client_config(self.creds.pin.clone())
             .map_err(|e| LinkError::Unreachable(e.to_string()))?;
         Client::builder()
             .use_preconfigured_tls((*config).clone())
-            .resolve_to_addrs(tls::SERVER_NAME, &addrs)
+            .resolve_to_addrs(tls::SERVER_NAME, addrs)
             .no_proxy()
             .https_only(true)
             .redirect(Policy::none())
@@ -291,7 +312,6 @@ mod tests {
     use super::*;
     use crate::secrets::Token;
     use crate::testing::{Conn, fixture_cert, tls_server};
-    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn board(port: u16, identity: &str) -> BoardHttp {
@@ -455,6 +475,49 @@ mod tests {
         );
         assert_eq!(marks.last(), Some(&100_000));
         assert!(marks.windows(2).all(|w| w[0] < w[1]), "{marks:?}");
+    }
+
+    /// A name that can't be looked up, refused before any question goes out (a label is at most
+    /// 63 characters).
+    fn no_such_name() -> String {
+        format!("{}.local", "x".repeat(64))
+    }
+
+    #[tokio::test]
+    async fn a_name_that_stops_resolving_does_not_lose_a_board_that_has_answered() {
+        // Seen on 2026-12-24: the board said "allowed", then "No such host is known" for the image.
+        let server = tls_server("test", |mut conn| async move {
+            let _ = read_request(&mut conn).await;
+            reply(&mut conn, "200 OK", "", "ok").await;
+        })
+        .await;
+        let mut b = board(server.port, "test");
+        b.get("/update/status", &[], LIMIT).await.unwrap();
+        b.host = no_such_name();
+        let r = b
+            .request("POST", "/update", &[], b"image", LIMIT, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_never_resolved_is_unreachable() {
+        let mut b = board(1, "test");
+        b.host = no_such_name();
+        let e = b.get("/update/status", &[], LIMIT).await.unwrap_err();
+        assert!(matches!(e, LinkError::Unreachable(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn an_address_where_another_board_answered_is_not_remembered() {
+        let server = tls_server("other", |_conn| async {}).await;
+        let mut b = board(server.port, "test");
+        let e = b.get("/update/status", &[], LIMIT).await.unwrap_err();
+        assert!(matches!(e, LinkError::Certificate), "{e:?}");
+        b.host = no_such_name();
+        let e = b.get("/update/status", &[], LIMIT).await.unwrap_err();
+        assert!(matches!(e, LinkError::Unreachable(_)), "{e:?}");
     }
 
     #[tokio::test]

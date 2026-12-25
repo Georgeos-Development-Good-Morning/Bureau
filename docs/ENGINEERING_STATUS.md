@@ -35,11 +35,13 @@ Passed:
   server's stack kept 6.6 KB unused. One drop, at 08:42: the companion had no answer for 40 s and was connected again 7 s
   later; the board's uptime ran on. Its cause isn't known.
 
-Found, not fixed:
+Found (1 and 2 fixed on 2026-12-25 with host tests, not yet tried on the board; the others not fixed):
 
-1. `pair` gives up after 5 s (`PEEK_LIMIT`), which seems to cover the name lookup: `bureau.local` took up to 2.9 s and TLS
+1. `pair` gave up after 5 s (`PEEK_LIMIT`), a limit that covered the name lookup too: `bureau.local` took up to 2.9 s and TLS
    0.8 to 1.9 s. One try failed that way.
-2. `update` failed after Allow with "No such host is known": the name is looked up again for the upload.
+   It now has the 10 s of every other connection to the board (`CONNECT_TIMEOUT`).
+2. `update` failed after Allow with "No such host is known": the name was looked up again for the upload.
+   `BoardHttp` now falls back to the address the board last answered from; the pinned certificate is checked as before.
 3. After the light groups were saved in the window, one LAN light was "not found on the network" for 45 s and
    switching its group off timed out.
 4. The restart after an update read `wdt` twice (from 0.2.8447, and from a test image) and was a software one

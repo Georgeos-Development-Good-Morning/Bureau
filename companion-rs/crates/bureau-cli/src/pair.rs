@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use bureau_core::command;
 use bureau_core::keyring::{CredentialStore, Keyring};
-use bureau_core::link::Who;
+use bureau_core::link::{CONNECT_TIMEOUT, Who};
 use bureau_core::mdns::Found;
 use bureau_core::pairing::{PairError, is_code, request_token, save_pairing};
 use bureau_core::peek::peek_certificate;
@@ -22,7 +22,6 @@ use futures_util::future::BoxFuture;
 
 use crate::console::Console;
 
-const PEEK_LIMIT: Duration = Duration::from_secs(5);
 const PAIR_LIMIT: Duration = Duration::from_secs(10);
 
 pub type Finder<'a> = &'a (dyn Fn() -> BoxFuture<'static, Vec<Found>> + Sync);
@@ -131,7 +130,7 @@ pub async fn run<S: CredentialStore>(
     let host = host.unwrap_or_default();
 
     con.say("On the board: Settings > Computer > Pair a computer.");
-    let pin = match peek_certificate(&host, tls_port, PEEK_LIMIT).await {
+    let pin = match peek_certificate(&host, tls_port, CONNECT_TIMEOUT).await {
         // The same rules `save_cert` applies, before the person is asked for anything.
         Ok(der) if tls::check_savable(&der).is_ok() && tls::client_config(der.clone()).is_ok() => {
             der
@@ -335,6 +334,32 @@ mod tests {
             "{}",
             frames[0]
         );
+    }
+
+    #[tokio::test]
+    async fn a_board_that_takes_over_five_seconds_to_show_its_certificate_is_still_paired() {
+        // Seen on 2026-12-24: a slow name lookup and a slow handshake add up to about 5 s.
+        let (server, _) = board("test").await;
+        let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (port, behind) = (relay.local_addr().unwrap().port(), server.port);
+        tokio::spawn(async move {
+            let mut wait = Duration::from_millis(5500); // the first connection only
+            loop {
+                let (mut near, _) = relay.accept().await.unwrap();
+                tokio::time::sleep(std::mem::take(&mut wait)).await;
+                tokio::spawn(async move {
+                    let mut far = tokio::net::TcpStream::connect(("127.0.0.1", behind))
+                        .await
+                        .unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut con = Script::typing(&["y", "y", "482913"]);
+        let find = finder(vec![found(port, "Bureau")]);
+        let code = run(&opts(port), dir.path(), &ring(), &mut con, &find).await;
+        assert_eq!(code, 0, "{}", con.output());
     }
 
     #[tokio::test]
