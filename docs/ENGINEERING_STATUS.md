@@ -1,6 +1,6 @@
 # Engineering status
 
-Last updated 2026-12-24. Nothing below has been run on a physical board unless it or
+Last updated 2026-12-25. Nothing below has been run on a physical board unless it or
 "Board session (2026-12-24)" says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
@@ -29,6 +29,11 @@ Passed:
   page of the settings window (owner). Port 80 serves the shopping page only.
 - **Windows:** the installer over 0.4.0 (settings, keys, pairing and autostart kept), a second companion refused, the
   tray app's 63 tests.
+- **The overnight run (#4):** 14 h from 21:31 on 2026-12-24, a `diag` a minute and the USB log. No restart, no watchdog,
+  error or warning line. Free internal RAM was level (about 114.5 KB; the least ever free 48.5 KB, the largest block 47.1 KB);
+  free PSRAM fell by about 12 KB of 5.5 MB in small steps over three hours of the morning, then stayed level. The web
+  server's stack kept 6.6 KB unused. One drop, at 08:42: the companion had no answer for 40 s and was connected again 7 s
+  later; the board's uptime ran on. Its cause isn't known.
 
 Found, not fixed:
 
@@ -42,6 +47,9 @@ Found, not fixed:
 5. ESP-IDF's Wi-Fi driver writes the network's name to the USB log.
 6. A repository that has moved (HTTP 301) marks the whole GitHub feed as failing; lights outside the Govee key's
    account mark the whole lights feed so.
+7. In the overnight run the companion's readings timed out and recovered, mostly from 06:45 on: network throughput 378
+   times, the internet check 42. The computer was at 97 to 100 % CPU when it was measured, after the run, so a busy computer
+   is the likely cause; the load during the run wasn't recorded.
 
 Not tested:
 
@@ -51,7 +59,7 @@ Not tested:
   touch accuracy and frame times (#11); midnight with Weather or the agenda open.
 - The wake-up touch on the Allow question and on an agent's alert; the shopping page left open over a restart, with a full
   list, and with the board unplugged; Wi-Fi receive code in flash against IRAM.
-- The overnight run (#4) had started, with no result yet.
+- What the panel showed at midnight in the overnight run (the board ran on; nobody looked at the date).
 
 ## Architecture review 7, the board (2026-12-24, `refactor/pass7-firmware`)
 
@@ -412,8 +420,8 @@ board (what the session of 2026-12-24 settled is in its entry at the top):
   dark screen, night-mode legibility (#6).
 - OTA rollback end to end (#5), and why the restart after a Wi-Fi OTA reports `reset_reason`
   "wdt" rather than "software" (seen 2026-11-28 and 2026-11-29).
-- Overnight run: heap and stacks after hours, reconnects, no unexplained reset (#4; one
-  "poweron" reset of 2026-11-28 is still unexplained).
+- Overnight run (#4): passed on 2026-12-24/25, see the entry at the top; the "poweron" reset of 2026-11-28 is
+  still unexplained and wasn't seen again.
 - Touch accuracy, frame times and tearing during transitions (#11).
 - Wi-Fi recovery after a router restart (#12).
 - Plaintext off on port 80: a companion paired before TLS gets `403` there and must pair again;
