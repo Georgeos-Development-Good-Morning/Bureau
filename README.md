@@ -857,9 +857,10 @@ Run the board on a battery, away from the desk. Options are compared in
 ## Limitations
 
 - **Only partly measured on the physical board.** Flashing, Wi-Fi updates, sign-in,
-  pairing and the pages have run on one board. Frame rate, touch accuracy, sleep and
-  wake, heap behaviour over days and OTA rollback still need a bench test; the on-screen
-  Wi-Fi set-up is verified in the simulator and host tests only.
+  pairing, the pages, signed updates and going back from a broken one have run on one board.
+  Frame rate, touch accuracy, sleep and wake in full, heap behaviour over days and recovery
+  after a router restart still need a bench test; the on-screen Wi-Fi set-up is verified in the
+  simulator and host tests only.
 - **Windows:** Claude Code hooks are covered by CI smoke tests, not by daily use.
 - **macOS and Linux:** no companion yet. The command line builds on Linux for development, with
   no computer readings, media control or shortcuts.

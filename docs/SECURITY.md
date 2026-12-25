@@ -337,23 +337,23 @@ key has the same trade-off. To keep the key off GitHub, leave the secret out and
 Losing the key means installed apps take no more updates: each needs a new installer run by hand.
 Back it up offline.
 
-### Verified so far (2026-11-25, in a container, no hardware)
+### Verified so far (2026-11-25 in a container, 2026-12-24 on a board)
 
 - Both profiles build with ESP-IDF v6.1 (the signed profile not re-checked since the move from v5.5) (`idf.py build`, 0 warnings).
 - `espsecure` signs the profile's image, and `verify_signature` accepts it with
   the right key or its public half, and rejects another key, a one-bit change
   and an unsigned image.
-- The on-board check (`esp_secure_boot_verify_signature` against the running
-  app's key) is ESP-IDF's code path for this option, read but **not yet run on a
-  board**. Test on hardware before relying on it: flash a signed image, then try
-  `bureau update` with an unsigned image (expect 400), one signed with another
-  key (400), and one signed with the right key (accepted).
+- On a board running the signed profile (0.2.8447), after Allow on its screen: `bureau update`
+  with an unsigned image got `400`, one signed with another key `400`, and one signed with the
+  right key was installed. The check is ESP-IDF's (`esp_secure_boot_verify_signature` against
+  the running app's key).
 
 ## Wi-Fi credentials
 
 Networks entered on the screen are kept in NVS (`wifi_store.c`, up to 5, SSID
-≤ 32 bytes, password ≤ 64), never logged (not even the SSID), and wiped from the
-blob when forgotten. The Wi-Fi driver's own copy is kept in RAM only
+≤ 32 bytes, password ≤ 64), never logged by Bureau, and wiped from the blob when
+forgotten. ESP-IDF's Wi-Fi driver does write the SSID (not the password) to the USB log
+as it connects. The Wi-Fi driver's own copy is kept in RAM only
 (`WIFI_STORAGE_RAM`). NVS is not encrypted (see "Physical access").
 
 ## The companion's secrets

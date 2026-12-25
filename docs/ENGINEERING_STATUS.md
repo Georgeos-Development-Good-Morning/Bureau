@@ -1,8 +1,57 @@
 # Engineering status
 
-Last updated 2026-12-24. Nothing below has been run on a physical board unless it
-says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
+Last updated 2026-12-24. Nothing below has been run on a physical board unless it or
+"Board session (2026-12-24)" says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
+
+## Board session (2026-12-24, `dev` f41cf8f)
+
+Firmware 0.2.8589 (signed profile) and the companion built from the same commit, on the real board. Read
+from its USB log and the companion's log, or seen by the owner ("owner").
+
+Passed:
+
+- **Signed updates.** On 0.2.8447, after Allow: an unsigned image and one signed with another key got `400 not
+  signed with this board's key`; no restart. The right key was accepted.
+- **The update to 0.2.8589:** on trial, then kept; still paired on the first boot; a setting and a shopping
+  item kept. The question names the computer, the version and the signature check (owner).
+- **Rollback (#5)**, with images made to fail 10 s after the start. A crash: the old firmware ran again 1 s later.
+  A screen task that spins: the task watchdog restarted it after 32 s. A screen task that waits for ever: `ota.c`
+  restarted it at 120 s. The companion was back 8 to 12 s after each.
+- **Kept:** two good images, "firmware confirmed" 31 s after the start; a step back with `--force`, shown as older (owner).
+- **Saving:** a power cut about 5 s after a setting and a shopping edit (owner); a shopping item added between "update
+  written" and the restart. `saver` leaves 2,268 to 2,380 of its 4,096 bytes unused.
+- **Pairing:** Unpair signs the computer out at once; "Make new identity" (key in 318 ms) forgets every computer and
+  keeps the shopping list, settings and Wi-Fi; the companion refuses the new certificate until paired again.
+- **Lights:** a LAN light and a Bluetooth one flashed for an agent and went back to their colour and to off (owner).
+- **"Sleep with the computer":** the board follows the monitor; the touch that wakes it presses nothing (owner).
+- Pages, lights, groups, shuffle and repeat, the mic key, a speed test, the shopping page on a phone, the Lights
+  page of the settings window (owner). Port 80 serves the shopping page only.
+- **Windows:** the installer over 0.4.0 (settings, keys, pairing and autostart kept), a second companion refused, the
+  tray app's 63 tests.
+
+Found, not fixed:
+
+1. `pair` gives up after 5 s (`PEEK_LIMIT`), which seems to cover the name lookup: `bureau.local` took up to 2.9 s and TLS
+   0.8 to 1.9 s. One try failed that way.
+2. `update` failed after Allow with "No such host is known": the name is looked up again for the upload.
+3. After the light groups were saved in the window, one LAN light was "not found on the network" for 45 s and
+   switching its group off timed out.
+4. The restart after an update read `wdt` twice (from 0.2.8447, and from a test image) and was a software one
+   the other times. The USB port dropped about 1 s after Wi-Fi stopped: `esp_restart()` may hang while shutting down.
+5. ESP-IDF's Wi-Fi driver writes the network's name to the USB log.
+6. A repository that has moved (HTTP 301) marks the whole GitHub feed as failing; lights outside the Govee key's
+   account mark the whole lights feed so.
+
+Not tested:
+
+- The router restarted, and a power cut of both (#12); joining from the set-up screen, a hidden network, AZERTY (#13).
+- An update kept with the screen dark: the board only went dark after the confirmation.
+- Idle-off, Standby and night mode on the panel (#6); bytes a minute while dark (#7); page eviction and "just this night" (#14);
+  touch accuracy and frame times (#11); midnight with Weather or the agenda open.
+- The wake-up touch on the Allow question and on an agent's alert; the shopping page left open over a restart, with a full
+  list, and with the board unplugged; Wi-Fi receive code in flash against IRAM.
+- The overnight run (#4) had started, with no result yet.
 
 ## Architecture review 7, the board (2026-12-24, `refactor/pass7-firmware`)
 
@@ -357,7 +406,7 @@ change added.
 
 Everything merged into `dev` since the last flash (architecture passes 3 and 4, the 2026-12-11/12
 fixes) has run only in host tests, the simulator and ESP-IDF builds. These need the physical
-board:
+board (what the session of 2026-12-24 settled is in its entry at the top):
 
 - Sleep, Standby and wake on the real panel: a wake-up touch activates nothing, an alert lights a
   dark screen, night-mode legibility (#6).
@@ -2018,7 +2067,7 @@ heap/PSRAM at runtime over hours, boot and reconnect time (see "Board tests owed
   the person comparing fingerprints (a PAKE would close it; WSS plan, "Later"; #15).
 - Govee LAN is unauthenticated: a LAN host that silences a light can claim its address.
 - Developer builds are unsigned; release images are signed once the `BUREAU_SIGNING_KEY` secret
-  exists. The signed-update profile is untested on hardware (docs/SECURITY.md lists the bench test).
+  exists. The signed-update profile ran on a board on 2026-12-24 (docs/SECURITY.md, "Verified so far").
 - Physical access: NVS (Wi-Fi passwords, tokens) is not encrypted; no Secure Boot.
 - A hidden network whose name has accented letters can't be typed (the Wi-Fi keyboard has none).
 - Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
